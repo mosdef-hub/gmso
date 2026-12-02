@@ -291,3 +291,88 @@ class TestParameterizationOptions(ParameterizationBaseTest):
         assert len(ptop.improper_types) == 7
         # assert len(ptop.improper_types(PotentialFilters.UNIQUE_NAME_CLASS)) == 3
         assert len(ptop.improper_types(PotentialFilters.NAME)) == 3
+
+    def test_shared_atomclass_type_keyed_connections(self, tmp_path):
+        """Types sharing an atomclass must still get their own type-keyed parameters.
+
+        Regression: the connection lookup cache was keyed by atomclass alone, so
+        the CH2-CH2 bond reused the first-matched CH3-CH2 parameters.
+        """
+        xml = """<?xml version='1.0' encoding='UTF-8'?>
+<ForceField name="shared-class-test" version="0.0.1">
+  <FFMetaData electrostatics14Scale="0" nonBonded14Scale="0.0" combiningRule="lorentz">
+    <Units energy="kJ/mol" mass="amu" charge="elementary_charge" distance="nm"/>
+  </FFMetaData>
+  <AtomTypes expression="4 * epsilon * ((sigma/r)**12 - (sigma/r)**6)">
+    <ParametersUnitDef parameter="epsilon" unit="kJ/mol"/>
+    <ParametersUnitDef parameter="sigma" unit="nm"/>
+    <AtomType name="CH3" atomclass="CX" element="_CH3" charge="0.0" mass="15.035" definition="_CH3">
+      <Parameters><Parameter name="epsilon" value="0.8"/><Parameter name="sigma" value="0.375"/></Parameters>
+    </AtomType>
+    <AtomType name="CH2" atomclass="CX" element="_CH2" charge="0.0" mass="14.027" definition="_CH2">
+      <Parameters><Parameter name="epsilon" value="0.4"/><Parameter name="sigma" value="0.395"/></Parameters>
+    </AtomType>
+  </AtomTypes>
+  <BondTypes expression="k * (r-r_eq)**2">
+    <ParametersUnitDef parameter="k" unit="kJ/mol/nm**2"/>
+    <ParametersUnitDef parameter="r_eq" unit="nm"/>
+    <BondType name="B_end" type1="CH3" type2="CH2">
+      <Parameters><Parameter name="k" value="1000.0"/><Parameter name="r_eq" value="0.15"/></Parameters>
+    </BondType>
+    <BondType name="B_mid" type1="CH2" type2="CH2">
+      <Parameters><Parameter name="k" value="2000.0"/><Parameter name="r_eq" value="0.16"/></Parameters>
+    </BondType>
+  </BondTypes>
+  <AngleTypes expression="k * (theta - theta_eq)**2">
+    <ParametersUnitDef parameter="k" unit="kJ/mol/rad**2"/>
+    <ParametersUnitDef parameter="theta_eq" unit="radian"/>
+    <AngleType name="A_end" type1="CH3" type2="CH2" type3="CH2">
+      <Parameters><Parameter name="k" value="500.0"/><Parameter name="theta_eq" value="2.0"/></Parameters>
+    </AngleType>
+    <AngleType name="A_mid" type1="CH2" type2="CH2" type3="CH2">
+      <Parameters><Parameter name="k" value="600.0"/><Parameter name="theta_eq" value="1.9"/></Parameters>
+    </AngleType>
+  </AngleTypes>
+  <DihedralTypes expression="k * (1 + cos(n * phi - phi_eq))">
+    <ParametersUnitDef parameter="k" unit="kJ/mol"/>
+    <ParametersUnitDef parameter="n" unit="dimensionless"/>
+    <ParametersUnitDef parameter="phi_eq" unit="radian"/>
+    <DihedralType name="D_end" type1="CH3" type2="CH2" type3="CH2" type4="CH2">
+      <Parameters><Parameter name="k" value="1.0"/><Parameter name="n" value="3"/><Parameter name="phi_eq" value="0.0"/></Parameters>
+    </DihedralType>
+    <DihedralType name="D_mid" type1="CH2" type2="CH2" type3="CH2" type4="CH2">
+      <Parameters><Parameter name="k" value="2.0"/><Parameter name="n" value="3"/><Parameter name="phi_eq" value="0.0"/></Parameters>
+    </DihedralType>
+  </DihedralTypes>
+</ForceField>
+"""
+        ff_path = tmp_path / "shared_class.xml"
+        ff_path.write_text(xml)
+        ff = ForceField(str(ff_path))
+
+        # CH3-CH2-CH2-CH2-CH2-CH3 (united atom hexane)
+        names = ["_CH3", "_CH2", "_CH2", "_CH2", "_CH2", "_CH3"]
+        cpd = mb.Compound(name="HEX")
+        particles = []
+        for i, name in enumerate(names):
+            p = mb.Compound(name=name, pos=[0.15 * i, 0.0, 0.0])
+            cpd.add(p)
+            particles.append(p)
+        for a, b in zip(particles[:-1], particles[1:]):
+            cpd.add_bond((a, b))
+        top = from_mbuild(cpd)
+        top.identify_connections()
+        apply(top, ff, identify_connections=False)
+
+        def expected(member_names, end_name, mid_name):
+            return end_name if "CH3" in member_names else mid_name
+
+        for conn, end, mid in (
+            [(b, "B_end", "B_mid") for b in top.bonds]
+            + [(a, "A_end", "A_mid") for a in top.angles]
+            + [(d, "D_end", "D_mid") for d in top.dihedrals]
+        ):
+            member_names = [s.atom_type.name for s in conn.connection_members]
+            assert conn.connection_type.name == expected(member_names, end, mid), (
+                member_names
+            )
