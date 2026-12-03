@@ -200,11 +200,6 @@ class TopologyParameterizer(GMSOBase):
         visited = {}
         sig_cache = {}
         for connection in connections:
-            # The cache key must hold everything the force field lookup depends on:
-            # both the type name and the class of each member. Keying on classes
-            # alone would make types that share a class (e.g. CT_end and CT_mid,
-            # both CT) reuse the first match even when the force field has
-            # different parameters for their type names.
             sig = tuple(
                 (site.atom_type.name, site.atom_type.atomclass)
                 for site in connection.connection_members

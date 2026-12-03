@@ -1,3 +1,4 @@
+import itertools
 import random
 from copy import deepcopy
 
@@ -358,7 +359,7 @@ class TestParameterizationOptions(ParameterizationBaseTest):
             p = mb.Compound(name=name, pos=[0.15 * i, 0.0, 0.0])
             cpd.add(p)
             particles.append(p)
-        for a, b in zip(particles[:-1], particles[1:]):
+        for a, b in itertools.pairwise(particles):
             cpd.add_bond((a, b))
         top = from_mbuild(cpd)
         top.identify_connections()
