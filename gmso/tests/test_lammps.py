@@ -380,6 +380,21 @@ class TestLammpsWriter(BaseTest):
         )
         typed_ethane.save("test2.lammps", strict_potentials=True)
 
+    def test_lammps_export_preserves_bonded_potentials(self, typed_ethane):
+        bond_type = typed_ethane.bonds[0].bond_type
+        angle_type = typed_ethane.angles[0].angle_type
+        original_bond = bond_type.clone()
+        original_angle = angle_type.clone()
+
+        typed_ethane.save("before.top")
+        typed_ethane.save("ethane.lammps")
+        typed_ethane.save("after.top")
+
+        assert typed_ethane.bonds[0].bond_type is bond_type
+        assert typed_ethane.angles[0].angle_type is angle_type
+        assert bond_type == original_bond
+        assert angle_type == original_angle
+
     # TODO: Need to add a list of forcefield templates to check with
     def test_lammps_potential_styles(self, typed_ethane):
         """Test for parameter handling of potential styles.
@@ -412,6 +427,7 @@ class TestLammpsWriter(BaseTest):
         """
         # check the initial set of units
         from gmso.formats.lammpsdata import get_units
+        from gmso.utils.conversions import convert_ryckaert_to_opls
         from gmso.utils.units import LAMMPS_UnitSystems
 
         base_unyts = LAMMPS_UnitSystems(unit_style)
@@ -443,19 +459,18 @@ class TestLammpsWriter(BaseTest):
                 [x.parameters["epsilon"] for x in typed_ethane.atom_types]
             )
             largest_sig = max([x.parameters["sigma"] for x in typed_ethane.atom_types])
+            opls_type = convert_ryckaert_to_opls(
+                typed_ethane.dihedrals[0].dihedral_type
+            )
             assert_allclose_units(
                 real_top.dihedrals[0].dihedral_type.parameters["k1"],
-                (
-                    typed_ethane.dihedrals[0].dihedral_type.parameters["k1"]
-                    / largest_eps
-                ),
+                opls_type.parameters["k1"] / largest_eps,
                 rtol=1e-5,
                 atol=1e-8,
             )
             assert (
                 real_top.dihedrals[0].dihedral_type.parameters["k1"]
-                == typed_ethane.dihedrals[0].dihedral_type.parameters["k1"]
-                / largest_eps
+                == opls_type.parameters["k1"] / largest_eps
             )
             assert_allclose_units(
                 real_top.bonds[0].bond_type.parameters["r_eq"],

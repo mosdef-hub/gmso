@@ -6,11 +6,13 @@ import logging
 import os
 import re
 from collections import namedtuple
+from collections.abc import Iterable
 from itertools import count
 from pathlib import Path
 
 import numpy as np
 import unyt as u
+from boltons.setutils import IndexedSet
 from unyt.array import allclose_units
 
 import gmso
@@ -104,7 +106,8 @@ def write_lammpsdata(
         ``'nano'``.
     strict_potentials : bool, optional, default=False
         When ``True``, raise an error if any potential style is not directly
-        supported instead of attempting an automatic conversion.
+        supported instead of attempting an automatic conversion. Automatic
+        conversions leave the input topology's bonded potentials unchanged.
     strict_units : bool, optional, default=False
         When ``True``, raise an error if parameter units do not match the
         target unit style instead of converting automatically.
@@ -185,7 +188,10 @@ def write_lammpsdata(
     }
 
     # TODO: Use strict_x, (e.g. x=bonds) to validate what topology attrs to convert
-    if not strict_potentials:
+    if not strict_potentials and any(
+        getattr(top, container) for container in default_parameterMaps
+    ):
+        top = _copy_bonded_connections(top, default_parameterMaps)
         _try_default_potential_conversions(top, default_parameterMaps)
     potentialsMap = _validate_potential_compatibility(top)
     potential_typesDict = {}
@@ -1446,6 +1452,29 @@ def _write_conn_data(out_file, top, connStr, sorted_typesList):
             )
             out_file.write(typeStr + indexStr + "\n")
             i += 1
+
+
+def _copy_bonded_connections(top: Topology, containers: Iterable[str]) -> Topology:
+    """Copy connections and potential types used by the automatic conversions."""
+    copied_top = copy.copy(top)
+    copied_top._unique_connections = {}
+    copied_types = {}
+    for container in containers:
+        connections = IndexedSet()
+        for connection in getattr(top, container):
+            copied_connection = copy.copy(connection)
+            potential = connection.connection_type
+            if potential is not None:
+                potential_id = id(potential)
+                if potential_id not in copied_types:
+                    copied_types[potential_id] = potential.clone(fast_copy=True)
+                copied_connection.connection_type = copied_types[potential_id]
+            connections.add(copied_connection)
+            copied_top._unique_connections[connection.equivalent_members()] = (
+                copied_connection
+            )
+        setattr(copied_top, f"_{container}", connections)
+    return copied_top
 
 
 def _try_default_potential_conversions(top, potentialsDict):
