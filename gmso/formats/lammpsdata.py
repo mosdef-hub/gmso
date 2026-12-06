@@ -6,13 +6,11 @@ import logging
 import os
 import re
 from collections import namedtuple
-from collections.abc import Iterable
 from itertools import count
 from pathlib import Path
 
 import numpy as np
 import unyt as u
-from boltons.setutils import IndexedSet
 from unyt.array import allclose_units
 
 import gmso
@@ -43,6 +41,7 @@ from gmso.utils.sorting import (
     sort_by_types,
     sort_connection_members,
 )
+from gmso.utils.topology_ops import copy_connections
 from gmso.utils.units import LAMMPS_UnitSystems, write_out_parameter_and_units
 
 logger = logging.getLogger(__name__)
@@ -191,7 +190,7 @@ def write_lammpsdata(
     if not strict_potentials and any(
         getattr(top, container) for container in default_parameterMaps
     ):
-        top = _copy_bonded_connections(top, default_parameterMaps)
+        top = copy_connections(top, default_parameterMaps)
         _try_default_potential_conversions(top, default_parameterMaps)
     potentialsMap = _validate_potential_compatibility(top)
     potential_typesDict = {}
@@ -1452,29 +1451,6 @@ def _write_conn_data(out_file, top, connStr, sorted_typesList):
             )
             out_file.write(typeStr + indexStr + "\n")
             i += 1
-
-
-def _copy_bonded_connections(top: Topology, containers: Iterable[str]) -> Topology:
-    """Copy connections and potential types used by the automatic conversions."""
-    copied_top = copy.copy(top)
-    copied_top._unique_connections = {}
-    copied_types = {}
-    for container in containers:
-        connections = IndexedSet()
-        for connection in getattr(top, container):
-            copied_connection = copy.copy(connection)
-            potential = connection.connection_type
-            if potential is not None:
-                potential_id = id(potential)
-                if potential_id not in copied_types:
-                    copied_types[potential_id] = potential.clone(fast_copy=True)
-                copied_connection.connection_type = copied_types[potential_id]
-            connections.add(copied_connection)
-            copied_top._unique_connections[connection.equivalent_members()] = (
-                copied_connection
-            )
-        setattr(copied_top, f"_{container}", connections)
-    return copied_top
 
 
 def _try_default_potential_conversions(top, potentialsDict):
