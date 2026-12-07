@@ -23,7 +23,6 @@ from gmso.exceptions import GMSOError
 from gmso.external.convert_parmed import from_parmed
 from gmso.tests.base_test import BaseTest
 from gmso.utils.io import get_fn, has_pandas, has_parmed, import_
-from gmso.utils.topology_ops import copy_connections
 from gmso.utils.units import GMSO_UnitRegistry as UnitReg
 
 if has_parmed:
@@ -85,31 +84,6 @@ class TestTopology(BaseTest):
         top.add_site(atom2)
 
         assert len(top.connections) == 1
-
-    def test_copy_connections(self):
-        top = Topology()
-        atom1, atom2, atom3 = [Atom(name=f"atom{i}") for i in range(3)]
-        bond_type = BondType()
-        bond1 = top.add_connection(
-            Bond(connection_members=[atom1, atom2], bond_type=bond_type)
-        )
-        bond2 = top.add_connection(
-            Bond(connection_members=[atom2, atom3], bond_type=bond_type)
-        )
-        angle = top.add_connection(Angle(connection_members=[atom1, atom2, atom3]))
-
-        copied_top = copy_connections(top, ("bonds",))
-
-        copied_bond1, copied_bond2 = copied_top.bonds
-        assert copied_bond1 is not bond1
-        assert copied_bond2 is not bond2
-        assert copied_bond1.bond_type is not bond_type
-        assert copied_bond1.bond_type is copied_bond2.bond_type
-        assert copied_top.add_connection(copied_bond1) is copied_bond1
-        assert (
-            copied_top.add_connection(Angle(connection_members=[atom1, atom2, atom3]))
-            is angle
-        )
 
     def test_remove_connection(self):
         top = Topology()

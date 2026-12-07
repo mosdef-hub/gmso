@@ -2,12 +2,17 @@ import numpy as np
 import pytest
 import unyt as u
 
+from gmso.core.angle import Angle
 from gmso.core.atom import Atom
+from gmso.core.bond import Bond
+from gmso.core.bond_type import BondType
 from gmso.core.dihedral import Dihedral
+from gmso.core.topology import Topology
 from gmso.utils.geometry import moment_of_inertia
 from gmso.utils.io import run_from_ipython
 from gmso.utils.misc import unyt_to_hashable
 from gmso.utils.sorting import sort_connection_members, sort_connection_strings
+from gmso.utils.topology_ops import copy_connections
 
 
 def test_unyt_to_hashable():
@@ -81,3 +86,29 @@ def test_moment_of_inertia():
         masses=np.array([1.0 for i in xyz]),
     )
     assert np.array_equal(tensor, np.array([1, 1, 2]))
+
+
+def test_copy_connections():
+    top = Topology()
+    atom1, atom2, atom3 = [Atom(name=f"atom{i}") for i in range(3)]
+    bond_type = BondType()
+    bond1 = top.add_connection(
+        Bond(connection_members=[atom1, atom2], bond_type=bond_type)
+    )
+    bond2 = top.add_connection(
+        Bond(connection_members=[atom2, atom3], bond_type=bond_type)
+    )
+    angle = top.add_connection(Angle(connection_members=[atom1, atom2, atom3]))
+
+    copied_top = copy_connections(top, ("bonds",))
+
+    copied_bond1, copied_bond2 = copied_top.bonds
+    assert copied_bond1 is not bond1
+    assert copied_bond2 is not bond2
+    assert copied_bond1.bond_type is not bond_type
+    assert copied_bond1.bond_type is copied_bond2.bond_type
+    assert copied_top.add_connection(copied_bond1) is copied_bond1
+    assert (
+        copied_top.add_connection(Angle(connection_members=[atom1, atom2, atom3]))
+        is angle
+    )
