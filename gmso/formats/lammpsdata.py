@@ -41,6 +41,7 @@ from gmso.utils.sorting import (
     sort_by_types,
     sort_connection_members,
 )
+from gmso.utils.topology_ops import copy_connections
 from gmso.utils.units import LAMMPS_UnitSystems, write_out_parameter_and_units
 
 logger = logging.getLogger(__name__)
@@ -104,7 +105,8 @@ def write_lammpsdata(
         ``'nano'``.
     strict_potentials : bool, optional, default=False
         When ``True``, raise an error if any potential style is not directly
-        supported instead of attempting an automatic conversion.
+        supported instead of attempting an automatic conversion. Automatic
+        conversions leave the input topology's bonded potentials unchanged.
     strict_units : bool, optional, default=False
         When ``True``, raise an error if parameter units do not match the
         target unit style instead of converting automatically.
@@ -185,7 +187,10 @@ def write_lammpsdata(
     }
 
     # TODO: Use strict_x, (e.g. x=bonds) to validate what topology attrs to convert
-    if not strict_potentials:
+    if not strict_potentials and any(
+        getattr(top, container) for container in default_parameterMaps
+    ):
+        top = copy_connections(top, default_parameterMaps)
         _try_default_potential_conversions(top, default_parameterMaps)
     potentialsMap = _validate_potential_compatibility(top)
     potential_typesDict = {}
