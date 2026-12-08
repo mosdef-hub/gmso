@@ -160,7 +160,7 @@ class Atom(Site):
             charge=self.charge,
             mass=self.mass,
             element=self.element,
-            atom_type=(property if not self.atom_type else self.atom_type.clone()),
+            atom_type=self.atom_type.clone() if self.atom_type else None,
         )
 
     def __le__(self, other):

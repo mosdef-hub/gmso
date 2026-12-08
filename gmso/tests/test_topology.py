@@ -970,3 +970,14 @@ class TestTopology(BaseTest):
         for site in methane.sites[1:]:
             site.charge = 0.25 * u.elementary_charge
         assert np.allclose(methane.total_charge, 0.0 * u.elementary_charge, atol=1e-24)
+
+    def test_create_subtop_without_atom_types(self):
+        top = Topology()
+        for number in (0, 1):
+            oxygen = Atom(name="O", molecule=("WAT", number))
+            hydrogen = Atom(name="H", molecule=("WAT", number))
+            top.add_connection(Bond(connection_members=[oxygen, hydrogen]))
+        subtop = top.create_subtop("molecule", ("WAT", 1))
+        assert [site.name for site in subtop.sites] == ["O", "H"]
+        assert subtop.n_bonds == 1
+        assert all(site.atom_type is None for site in subtop.sites)

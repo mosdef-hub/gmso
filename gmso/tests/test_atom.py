@@ -47,6 +47,15 @@ class TestSite(BaseTest):
         atom.mass = None
         atom.charge = None
 
+    def test_clone_without_atom_type(self):
+        atom = Atom(name="O", charge=-0.8, position=[0.1, 0.2, 0.3])
+        clone = atom.clone()
+        assert clone is not atom
+        assert clone.atom_type is None
+        assert clone.name == "O"
+        assert clone.charge == atom.charge
+        assert np.allclose(clone.position, atom.position)
+
     def test_set_with_atom_type(self):
         lithium_type = AtomType(mass=6.941, charge=1)
         atom = Atom(name="Lithium")
