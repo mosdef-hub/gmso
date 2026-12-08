@@ -83,6 +83,23 @@ class TestConvertMBuild(BaseTest):
         for i in range(new.n_particles):
             assert np.isclose(new[i].xyz, top.sites[i].position.value).all()
 
+    @pytest.mark.skipif(
+        has_mbuild and not hasattr(mb.Compound(), "formal_charge"),
+        reason="This version of mBuild has no formal_charge",
+    )
+    def test_round_trip_formal_charge(self):
+        acetate = mb.Compound(name="ACT")
+        oxygens = [
+            mb.Particle(name="O", element="O", pos=[0.1, y, 0], formal_charge=charge)
+            for y, charge in ((0.1, 0), (-0.1, -1))
+        ]
+        acetate.add([mb.Particle(name="C", element="C"), *oxygens])
+
+        top = from_mbuild(acetate)
+        assert [site.formal_charge for site in top.sites] == [None, 0, -1]
+        compound = to_mbuild(top)
+        assert [p.formal_charge for p in compound.particles()] == [None, 0, -1]
+
     def test_3_layer_compound(self):
         top_cmpnd = mb.Compound(name="top")
         mid_cmpnd = mb.Compound(name="mid")

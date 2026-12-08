@@ -47,6 +47,12 @@ class Atom(Site):
         None, description="Charge of the atom", alias="charge"
     )
 
+    formal_charge_: int | None = Field(
+        None,
+        description="Formal charge of the atom, in units of the elementary charge",
+        alias="formal_charge",
+    )
+
     mass_: u.unyt_quantity | float | None = Field(
         None,
         description="Mass of the atom",
@@ -78,6 +84,7 @@ class Atom(Site):
         alias_to_fields=dict(
             **Site.model_config["alias_to_fields"],
             charge="charge_",
+            formal_charge="formal_charge_",
             mass="mass_",
             element="element_",
             atom_type="atom_type_",
@@ -96,6 +103,16 @@ class Atom(Site):
             return atom_type.charge
         else:
             return None
+
+    @property
+    def formal_charge(self) -> int | None:
+        """Return the formal charge of the atom, or None if it is not known.
+
+        Unlike ``charge``, the partial charge used by a force field, this is
+        the integer charge of the atom's chemistry, e.g. -1 for the oxygen of
+        a carboxylate.
+        """
+        return self.__dict__.get("formal_charge_")
 
     @property
     def mass(self) -> u.unyt_quantity | None:
@@ -158,6 +175,7 @@ class Atom(Site):
             residue=self.residue,
             position=self.position,
             charge=self.charge,
+            formal_charge=self.formal_charge,
             mass=self.mass,
             element=self.element,
             atom_type=(property if not self.atom_type else self.atom_type.clone()),

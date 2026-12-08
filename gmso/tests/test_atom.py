@@ -47,6 +47,16 @@ class TestSite(BaseTest):
         atom.mass = None
         atom.charge = None
 
+    def test_formal_charge(self):
+        assert Atom(name="C").formal_charge is None
+        oxygen = Atom(name="O", formal_charge=-1, atom_type=AtomType(name="O"))
+        assert oxygen.formal_charge == -1
+        assert oxygen.clone().formal_charge == -1
+        oxygen.formal_charge = 0
+        assert oxygen.formal_charge == 0
+        with pytest.raises(ValidationError):
+            Atom(name="O", formal_charge=0.5)
+
     def test_set_with_atom_type(self):
         lithium_type = AtomType(mass=6.941, charge=1)
         atom = Atom(name="Lithium")
