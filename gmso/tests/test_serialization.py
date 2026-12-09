@@ -154,6 +154,17 @@ class TestSerialization(BaseTest):
         loaded = Topology.load("formal_charge.json")
         assert [site.formal_charge for site in loaded.sites] == [-1, None]
 
+    def test_residue_chain_and_insertion_code_in_saved_topology(self):
+        top = Topology()
+        top.add_site(Atom(name="CA", residue=("ALA", 5, "A")))
+        top.add_site(Atom(name="CA", residue=("ALA", 5, "B", "A")))
+        top.save("residue_identity.json")
+        loaded = Topology.load("residue_identity.json")
+        assert [(s.residue.name, s.residue.number, s.residue.chain_id, s.residue.insertion_code) for s in loaded.sites] == [
+            ("ALA", 5, "A", None),
+            ("ALA", 5, "B", "A"),
+        ]
+
     def test_bond_every_field_set(self, full_atom_type, are_equivalent_atoms):
         atom1 = Atom(
             name="test_atom1",
