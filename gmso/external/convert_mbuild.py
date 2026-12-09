@@ -205,7 +205,8 @@ def to_mbuild(topology: Topology, infer_hierarchy: bool = True) -> "mb.Compound"
             (
                 particle_map[connect.connection_members[0]],
                 particle_map[connect.connection_members[1]],
-            )
+            ),
+            bond_order=connect.bond_order,
         )
 
     return compound

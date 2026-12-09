@@ -99,6 +99,25 @@ class TestConvertMBuild(BaseTest):
         assert [site.formal_charge for site in top.sites] == [None, 0, -1]
         compound = to_mbuild(top)
         assert [p.formal_charge for p in compound.particles()] == [None, 0, -1]
+    def test_round_trip_bond_order(self):
+        formaldehyde = mb.Compound(name="FOR")
+        carbon = mb.Particle(name="C", element="C")
+        oxygen = mb.Particle(name="O", element="O", pos=[0.12, 0, 0])
+        hydrogens = [
+            mb.Particle(name="H", element="H", pos=[-0.05, y, 0]) for y in (0.1, -0.1)
+        ]
+        formaldehyde.add([carbon, oxygen, *hydrogens])
+        formaldehyde.add_bond((carbon, oxygen), bond_order=2.0)
+        for hydrogen in hydrogens:
+            formaldehyde.add_bond((carbon, hydrogen), bond_order=1.0)
+
+        compound = to_mbuild(from_mbuild(formaldehyde))
+        orders = {
+            frozenset((a.name, b.name)): data["bond_order"]
+            for a, b, data in compound.bonds(return_bond_order=True)
+        }
+        assert orders == {frozenset("CO"): 2.0, frozenset("CH"): 1.0}
+        assert compound.n_bonds == 3
 
     def test_3_layer_compound(self):
         top_cmpnd = mb.Compound(name="top")
