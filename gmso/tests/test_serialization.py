@@ -136,13 +136,23 @@ class TestSerialization(BaseTest):
             label="test_label",
             position=[0.0, 0.0, 0.0],
             charge=1.5,
+            formal_charge=1,
             mass=2.0,
             element=element_by_symbol("C"),
             atom_type=full_atom_type,
         )
 
         atom_copy = Atom.model_validate(atom.json_dict())
+        assert atom_copy.formal_charge == 1
         assert are_equivalent_atoms(atom, atom_copy)
+
+    def test_formal_charge_in_saved_topology(self):
+        top = Topology()
+        top.add_site(Atom(name="O", formal_charge=-1))
+        top.add_site(Atom(name="C"))
+        top.save("formal_charge.json")
+        loaded = Topology.load("formal_charge.json")
+        assert [site.formal_charge for site in loaded.sites] == [-1, None]
 
     def test_bond_every_field_set(self, full_atom_type, are_equivalent_atoms):
         atom1 = Atom(

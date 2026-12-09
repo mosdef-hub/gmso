@@ -205,7 +205,8 @@ def to_mbuild(topology: Topology, infer_hierarchy: bool = True) -> "mb.Compound"
             (
                 particle_map[connect.connection_members[0]],
                 particle_map[connect.connection_members[1]],
-            )
+            ),
+            bond_order=connect.bond_order,
         )
 
     return compound
@@ -255,6 +256,8 @@ def _parse_particle(particle_map, site):
         charge=charge,
         mass=mass,
     )
+    if site.formal_charge is not None:
+        particle.formal_charge = site.formal_charge
     particle_map[site] = particle
     return particle
 
@@ -275,6 +278,8 @@ def _parse_site(site_map, particle, search_method, infer_element=False):
         position=pos,
         element=ele,
         charge=charge,
+        # Compounds from older versions of mBuild have no formal_charge
+        formal_charge=getattr(particle, "formal_charge", None),
         mass=mass,
         molecule=site_map[particle]["molecule"],
         residue=site_map[particle]["residue"],
