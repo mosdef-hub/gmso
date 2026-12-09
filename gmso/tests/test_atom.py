@@ -55,6 +55,7 @@ class TestSite(BaseTest):
         assert clone.name == "O"
         assert clone.charge == atom.charge
         assert np.allclose(clone.position, atom.position)
+
     def test_formal_charge(self):
         assert Atom(name="C").formal_charge is None
         oxygen = Atom(name="O", formal_charge=-1, atom_type=AtomType(name="O"))
