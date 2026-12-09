@@ -189,7 +189,9 @@ def to_mbuild(topology: Topology, infer_hierarchy: bool = True) -> "mb.Compound"
                     residue_dict_particles[residue_tag] += [particle]
                 else:
                     res_name = (
-                        residue_tag.name if residue_tag is not None else "DefaultResidue"
+                        residue_tag.name
+                        if residue_tag is not None
+                        else "DefaultResidue"
                     )
                     res_comp = mb.Compound(name=res_name)
                     if has_residue_attrs and residue_tag is not None:

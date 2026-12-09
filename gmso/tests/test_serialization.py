@@ -160,7 +160,15 @@ class TestSerialization(BaseTest):
         top.add_site(Atom(name="CA", residue=("ALA", 5, "B", "A")))
         top.save("residue_identity.json")
         loaded = Topology.load("residue_identity.json")
-        assert [(s.residue.name, s.residue.number, s.residue.chain_id, s.residue.insertion_code) for s in loaded.sites] == [
+        assert [
+            (
+                s.residue.name,
+                s.residue.number,
+                s.residue.chain_id,
+                s.residue.insertion_code,
+            )
+            for s in loaded.sites
+        ] == [
             ("ALA", 5, "A", None),
             ("ALA", 5, "B", "A"),
         ]

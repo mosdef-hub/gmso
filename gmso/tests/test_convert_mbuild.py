@@ -111,7 +111,9 @@ class TestConvertMBuild(BaseTest):
             if insertion_code is not None:
                 res.insertion_code = insertion_code
             n_atom = mb.Particle(name="N", element="N", pos=[x_offset, 0.0, 0.0])
-            ca_atom = mb.Particle(name="CA", element="C", pos=[x_offset + 0.15, 0.0, 0.0])
+            ca_atom = mb.Particle(
+                name="CA", element="C", pos=[x_offset + 0.15, 0.0, 0.0]
+            )
             res.add([n_atom, ca_atom])
             res.add_bond((n_atom, ca_atom), bond_order=1.0)
             return res
@@ -134,14 +136,19 @@ class TestConvertMBuild(BaseTest):
         top = from_mbuild(system)
         unique_residues = list(top.unique_site_labels("residue"))
         assert len(unique_residues) == 3
-        assert [(r.name, r.number, r.chain_id, r.insertion_code) for r in unique_residues] == [
+        assert [
+            (r.name, r.number, r.chain_id, r.insertion_code) for r in unique_residues
+        ] == [
             ("ALA", 5, "A", None),
             ("GLY", 5, "A", "A"),
             ("ALA", 5, "B", None),
         ]
 
         rebuilt = to_mbuild(top)
-        assert [(c.name, c.chain_id) for c in rebuilt.children] == [("A", "A"), ("B", "B")]
+        assert [(c.name, c.chain_id) for c in rebuilt.children] == [
+            ("A", "A"),
+            ("B", "B"),
+        ]
         rebuilt_residues = [
             (r.name, r.residue_number, chain.chain_id, r.insertion_code)
             for chain in rebuilt.children
