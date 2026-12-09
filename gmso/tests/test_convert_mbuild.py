@@ -99,6 +99,7 @@ class TestConvertMBuild(BaseTest):
         assert [site.formal_charge for site in top.sites] == [None, 0, -1]
         compound = to_mbuild(top)
         assert [p.formal_charge for p in compound.particles()] == [None, 0, -1]
+
     def test_round_trip_bond_order(self):
         formaldehyde = mb.Compound(name="FOR")
         carbon = mb.Particle(name="C", element="C")
