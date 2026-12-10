@@ -252,6 +252,11 @@ def reindex_molecules(top):
         min_val = min(val)
         offsetDict[molecule] = min_val
 
+    seen_molecules = set()
     for site in top.sites:
-        mol_num = site.molecule.number
-        site.molecule.number = mol_num - offsetDict[site.molecule.name]
+        mol = site.molecule
+        mol_id = id(mol)
+        if mol_id in seen_molecules:
+            continue
+        seen_molecules.add(mol_id)
+        mol.number = mol.number - offsetDict[mol.name]
