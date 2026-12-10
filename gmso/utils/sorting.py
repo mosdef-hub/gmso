@@ -1,5 +1,6 @@
 """Sorting utilities."""
 
+import functools
 import re
 
 import gmso
@@ -24,14 +25,25 @@ potential_attribute_map = {
 }
 
 
+_NATURAL_SORT_RE = re.compile(r"(\d+)")
+
+
 def _atoi(text):
     """Convert a string to an int."""
     return int(text) if text.isdigit() else text
 
 
+@functools.lru_cache(maxsize=4096)
+def _natural_sort_key(text):
+    """Return a cached natural sort key tuple for an alphanumeric string."""
+    return tuple(
+        int(a) if a.isdigit() else a for a in _NATURAL_SORT_RE.split(text)
+    )
+
+
 def natural_sort(text):
     """Given an alphanumeric string, sort using the natural sort algorithm."""
-    return [_atoi(a) for a in re.split(r"(\d+)", text)]
+    return list(_natural_sort_key(text))
 
 
 def sort_connection_members(connection, sort_by="name", top=None):
@@ -51,15 +63,15 @@ def sort_connection_members(connection, sort_by="name", top=None):
     if sort_by == "name":
 
         def sorting_key(site):
-            return natural_sort(site.name)
+            return _natural_sort_key(site.name)
     elif sort_by == "atom_type":
 
         def sorting_key(site):
-            return natural_sort(site.atom_type.name)
+            return _natural_sort_key(site.atom_type.name)
     elif sort_by == "atomclass":
 
         def sorting_key(site):
-            return natural_sort(site.atom_type.atomclass)
+            return _natural_sort_key(site.atom_type.atomclass)
     elif sort_by == "index":
         if top is None or connection.connection_members[0] not in top.sites:
             raise ValueError(
@@ -73,18 +85,19 @@ def sort_connection_members(connection, sort_by="name", top=None):
 
     if isinstance(connection, gmso.Bond):
         site1, site2 = connection.connection_members
-        site1, site2 = sorted([site1, site2], key=sorting_key)
+        if sorting_key(site1) > sorting_key(site2):
+            return [site2, site1]
         return [site1, site2]
     elif isinstance(connection, gmso.Angle):
         site1, site2, site3 = connection.connection_members
-        site1, site3 = sorted([site1, site3], key=sorting_key)
+        if sorting_key(site1) > sorting_key(site3):
+            return [site3, site2, site1]
         return [site1, site2, site3]
     elif isinstance(connection, gmso.Dihedral):
         site1, site2, site3, site4 = connection.connection_members
-        if sorting_key(site2) > sorting_key(site3) or (
-            sorting_key(site2) == sorting_key(site3)
-            and sorting_key(site1) > sorting_key(site4)
-        ):
+        key2 = sorting_key(site2)
+        key3 = sorting_key(site3)
+        if key2 > key3 or (key2 == key3 and sorting_key(site1) > sorting_key(site4)):
             return [site4, site3, site2, site1]
         else:
             return [site1, site2, site3, site4]
