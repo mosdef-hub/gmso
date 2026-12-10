@@ -69,17 +69,21 @@ def from_parmed(structure: "pmd.Structure", refer_type: bool = True) -> "gmso.To
             element = element_by_atomic_number(atom.element) if atom.element else None
             if residue.number == -1:  # use default value of 0 in GMSO
                 residue_number = 0
+                molecule_number = 0
             else:
-                residue_number = residue.number - 1
+                residue_number = residue.number
+                molecule_number = residue.number - 1
+            chain_id = residue.chain or None
+            insertion_code = residue.insertion_code or None
             site = gmso.Atom(
                 name=atom.name,
                 charge=atom.charge * u.elementary_charge,
                 position=[atom.xx, atom.xy, atom.xz] * u.angstrom,
                 atom_type=None,
-                residue=(residue.name, residue_number),
+                residue=(residue.name, residue_number, chain_id, insertion_code),
                 element=element,
             )
-            site.molecule = (residue.name, residue_number) if ind_res else None
+            site.molecule = (residue.name, molecule_number) if ind_res else None
             site.atom_type = (
                 copy.deepcopy(pmd_top_atomtypes[atom.atom_type])
                 if refer_type and isinstance(atom.atom_type, pmd.AtomType)
@@ -472,7 +476,9 @@ def to_parmed(top: "gmso.Topology", refer_type: bool = True) -> "pmd.Structure":
             structure.add_atom(
                 pmd_atom,
                 resname=site.residue.name,
-                resnum=site.residue.number + 1,
+                resnum=site.residue.number,
+                chain=site.residue.chain_id or "",
+                inscode=site.residue.insertion_code or "",
             )
         else:
             structure.add_atom(pmd_atom, resname="RES", resnum=-1)
