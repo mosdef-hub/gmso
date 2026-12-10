@@ -264,7 +264,12 @@ class Topology:
     @property
     def n_connections(self):
         """Return the number of connections in the topology."""
-        return len(self.connections)
+        return (
+            len(self._bonds)
+            + len(self._angles)
+            + len(self._dihedrals)
+            + len(self._impropers)
+        )
 
     @property
     def n_bonds(self):
@@ -716,18 +721,23 @@ class Topology:
         The sites that belong to this connection are
         not removed from the topology.
         """
-        if connection not in self.connections:
+        if isinstance(connection, gmso.core.bond.Bond):
+            target = self._bonds
+        elif isinstance(connection, gmso.core.angle.Angle):
+            target = self._angles
+        elif isinstance(connection, gmso.core.dihedral.Dihedral):
+            target = self._dihedrals
+        elif isinstance(connection, gmso.core.improper.Improper):
+            target = self._impropers
+        else:
             raise ValueError(
                 f"Connection {connection} is not currently part of this topology."
             )
-        if isinstance(connection, gmso.core.bond.Bond):
-            self._bonds.remove(connection)
-        elif isinstance(connection, gmso.core.angle.Angle):
-            self._angles.remove(connection)
-        elif isinstance(connection, gmso.core.dihedral.Dihedral):
-            self._dihedrals.remove(connection)
-        elif isinstance(connection, gmso.core.improper.Improper):
-            self._impropers.remove(connection)
+        if connection not in target:
+            raise ValueError(
+                f"Connection {connection} is not currently part of this topology."
+            )
+        target.remove(connection)
 
     def set_scaling_factors(self, lj, electrostatics, *, molecule_id=None):
         """Set both lj and electrostatics scaling factors."""
