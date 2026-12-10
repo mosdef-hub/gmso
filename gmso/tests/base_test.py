@@ -6,6 +6,8 @@ import numpy as np
 import pytest
 import unyt as u
 
+from mbuild import Polymer
+
 from gmso.core.angle import Angle
 from gmso.core.atom import Atom
 from gmso.core.atom_type import AtomType
@@ -607,7 +609,7 @@ class BaseTest:
                 ch2["up"].translate([x, y, z])
                 ch2.add(mb.Port(anchor=ch2[0], orientation=vec), "down")
                 ch2["down"].translate(vec)
-                pentane = mb.recipes.Polymer(
+                pentane = Polymer(
                     monomers=[ch2], end_groups=[ch3, mb.clone(ch3)]
                 )
                 pentane.build(n=3)
@@ -626,10 +628,10 @@ class BaseTest:
     @pytest.fixture(scope="session")
     def hierarchical_compound(self):
         # Build Polymer
-        monomer = mb.load("CCO", smiles=True)
+        monomer = mb.load("C{>}C{<}O", smiles=True)
         monomer.name = "monomer"
-        polymer = mb.lib.recipes.Polymer()
-        polymer.add_monomer(monomer, indices=(3, 7))
+        polymer = Polymer()
+        polymer.add_monomer(monomer, head_tag=">", tail_tag="<", separation=0.15)
         polymer.build(n=10)
         polymer.name = "polymer"
 
