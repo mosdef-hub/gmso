@@ -1111,3 +1111,78 @@ class TestHoomd(BaseTest):
         dpd_pairpotential.remove_pairpotentialtype(("_B", "_B"))
         with pytest.raises(EngineIncompatibilityError, match=r"\('_B', '_B'\)"):
             to_hoomd_forcefield(dpd_pairpotential, r_cut=1.2, kT=1)
+
+    @pytest.mark.parametrize("make_rigid", [False, True])
+    def test_organize_molecule_info_parity(self, make_rigid):
+        from collections import OrderedDict
+        import itertools
+
+        from gmso.abc.abstract_site import Molecule
+        from gmso.core.atom import Atom
+        from gmso.core.topology import Topology
+        from gmso.core.virtual_site import VirtualSite
+        from gmso.external.convert_hoomd import (
+            _organize_generate_topology_molecule_info,
+        )
+
+        top = Topology()
+        mols = [
+            Molecule(name="A", number=0, isrigid_=make_rigid),
+            Molecule(name="A", number=1, isrigid_=make_rigid),
+            Molecule(name="B", number=-1, isrigid_=False),
+            Molecule(name="C", number=0, isrigid_=False),
+        ]
+        # Interleave sites across molecules to test first-seen ordering.
+        site_specs = [
+            ("a0_0", mols[0]),
+            ("b0_0", mols[2]),
+            ("a0_1", mols[0]),
+            ("a1_0", mols[1]),
+            ("c0_0", mols[3]),
+            ("a1_1", mols[1]),
+        ]
+        for name, mol in site_specs:
+            top.add_site(Atom(name=name, molecule=mol))
+
+        vs_a0 = VirtualSite(name="vs_a0", parent_sites=[top.sites[0]], molecule=mols[0])
+        vs_b0 = VirtualSite(name="vs_b0", parent_sites=[top.sites[1]], molecule=mols[2])
+        top._add_virtual_site(vs_a0)
+        top._add_virtual_site(vs_b0)
+
+        mol_dict, index_map, unique_odict = _organize_generate_topology_molecule_info(
+            top
+        )
+
+        # Reference implementation matching the original per-molecule scan.
+        ref_mol_dict = {}
+        ref_index_map = {}
+        ref_unique_odict = OrderedDict()
+        last_mol = None
+        for mol in top.unique_site_labels("molecule", name_only=False):
+            if mol.name not in ref_mol_dict:
+                if last_mol is not None:
+                    ref_unique_odict[mol.name] = (
+                        ref_unique_odict[last_mol.name] + 1 + max(last_mol.number, 0)
+                    )
+                else:
+                    ref_unique_odict[mol.name] = 0
+                ref_mol_dict[mol.name] = []
+            ref_mol_dict[mol.name].append(
+                list(top.iter_sites_and_virtual_sites(key="molecule", value=mol))
+            )
+            last_mol = mol
+
+        if any(s.molecule.isrigid for s in top.sites):
+            idx = 0
+            for name in ref_unique_odict:
+                for sites_list in ref_mol_dict[name]:
+                    for s in sites_list:
+                        ref_index_map[s] = idx
+                        idx += 1
+        else:
+            for idx, s in enumerate(itertools.chain(top.sites, top.virtual_sites)):
+                ref_index_map[s] = idx
+
+        assert mol_dict == ref_mol_dict
+        assert index_map == ref_index_map
+        assert list(unique_odict.items()) == list(ref_unique_odict.items())

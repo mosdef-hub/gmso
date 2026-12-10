@@ -361,3 +361,69 @@ class TestConvertMBuild(BaseTest):
         cpd.add(mb_ethane)
         with pytest.raises(AssertionError):
             from_mbuild(mb_ethane)
+
+    @pytest.mark.skipif(not has_mbuild, reason="mBuild is not installed")
+    def test_shared_molecule_and_residue_identity(self, mb_ethane):
+        from gmso.core.atom import Atom
+        from gmso.utils.sorting import reindex_molecules
+
+        eth1 = mb.clone(mb_ethane)
+        eth2 = mb.clone(mb_ethane)
+        ar = mb.Compound(name="Ar")
+        box = mb.Compound(name="Box")
+        box.add([eth1, eth2, ar])
+
+        top = from_mbuild(box)
+
+        eth0_sites = [
+            s for s in top.sites if s.molecule.name == "Ethane" and s.molecule.number == 0
+        ]
+        eth1_sites = [
+            s for s in top.sites if s.molecule.name == "Ethane" and s.molecule.number == 1
+        ]
+        ar_sites = [s for s in top.sites if s.molecule.name == "Ar"]
+
+        assert len(eth0_sites) == 8
+        assert len(eth1_sites) == 8
+        assert len(ar_sites) == 1
+
+        # Sites in the same molecule share one Molecule instance.
+        assert all(s.molecule is eth0_sites[0].molecule for s in eth0_sites)
+        assert all(s.molecule is eth1_sites[0].molecule for s in eth1_sites)
+        assert eth0_sites[0].molecule is not eth1_sites[0].molecule
+
+        # Sites in the same residue share one Residue instance.
+        by_res = {}
+        for s in top.sites:
+            by_res.setdefault((s.residue.name, s.residue.number), []).append(s)
+        assert len(by_res) == 5
+        for sites in by_res.values():
+            assert all(s.residue is sites[0].residue for s in sites)
+        unique_res_ids = {id(s.residue) for s in top.sites}
+        assert len(unique_res_ids) == 5
+
+        # Unbonded particle uses itself as its residue.
+        assert ar_sites[0].residue.name == "Ar"
+        assert ar_sites[0].residue.number == 0
+
+        # model_construct Atom matches standard Atom model_dump.
+        sample = eth0_sites[0]
+        rebuilt = Atom(
+            name=sample.name,
+            position=sample.position,
+            element=sample.element,
+            charge=sample.charge,
+            formal_charge=sample.formal_charge,
+            mass=sample.mass,
+            molecule=sample.molecule,
+            residue=sample.residue,
+            group=sample.group,
+        )
+        assert sample.model_dump() == rebuilt.model_dump()
+
+        # Reindexing shared Molecule instances shifts each molecule once.
+        eth0_sites[0].molecule.number = 2
+        eth1_sites[0].molecule.number = 3
+        reindex_molecules(top)
+        assert all(s.molecule.number == 0 for s in eth0_sites)
+        assert all(s.molecule.number == 1 for s in eth1_sites)
