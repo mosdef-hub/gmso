@@ -108,14 +108,19 @@ def identify_connections(top: "Topology", index_only: bool = False) -> None:
 
 def _add_connections(top, matches, conn_type):
     """Add connections to the topology."""
+    sites = top.sites
+    unique_connections = top._unique_connections
+    conn_cls = CONNS[conn_type]
+    connectivity = conn_cls.connectivity
     for sorted_conn in matches:
-        cmembers = [top.sites[idx] for idx in sorted_conn]
-        bonds = []
-        for i, j in CONNS[conn_type].connectivity:
-            bond = (cmembers[i], cmembers[j])
-            key = frozenset([bond, tuple(reversed(bond))])
-            bonds.append(top._unique_connections[key])
-        to_add_conn = CONNS[conn_type](connection_members=cmembers, bonds=tuple(bonds))
+        cmembers = tuple(sites[idx] for idx in sorted_conn)
+        bonds = tuple(
+            unique_connections[
+                frozenset(((cmembers[i], cmembers[j]), (cmembers[j], cmembers[i])))
+            ]
+            for i, j in connectivity
+        )
+        to_add_conn = conn_cls(connection_members=cmembers, bonds=bonds)
         top.add_connection(to_add_conn, update_types=False)
 
 

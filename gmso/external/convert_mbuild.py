@@ -287,21 +287,25 @@ def _parse_site(site_map, particle, search_method, infer_element=False):
         ele = search_method(particle.name) if infer_element else None
 
     charge = particle.charge * u.elementary_charge if particle.charge else None
-    mass = particle.mass * Unit("amu") if particle.mass else None
+    mass = particle.mass * u.amu if particle.mass else None
+    site_entry = site_map[particle]
 
-    site = Atom(
-        name=particle.name,
-        position=pos,
-        element=ele,
-        charge=charge,
+    site = Atom.model_construct(
+        name_=particle.name if particle.name else "Atom",
+        label_="",
+        group_=site_entry["group"],
+        molecule_=site_entry["molecule"],
+        residue_=site_entry["residue"],
+        position_=pos,
+        charge_=charge,
         # Compounds from older versions of mBuild have no formal_charge
-        formal_charge=getattr(particle, "formal_charge", None),
-        mass=mass,
-        molecule=site_map[particle]["molecule"],
-        residue=site_map[particle]["residue"],
-        group=site_map[particle]["group"],
+        formal_charge_=getattr(particle, "formal_charge", None),
+        mass_=mass,
+        element_=ele,
+        atom_type_=None,
+        restraint_=None,
     )
-    site_map[particle]["site"] = site
+    site_entry["site"] = site
     return site
 
 
