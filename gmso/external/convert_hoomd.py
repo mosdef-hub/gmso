@@ -1498,9 +1498,11 @@ def _parse_lj(
     # hoomd requires parameters for every pair type in the snapshot, so the
     # remaining pair types contribute no force
     set_pairs = set(special_lj.params.keys())
-    scaled_pairs = generate_pairs_lists(top, refer_from_scaling_factor=True)
-    for pairs in scaled_pairs.values():
-        for pair in pairs:
+    nb_scalings, coulombic_scalings = top.scaling_factors
+    for i, pair_type in enumerate(("pairs12", "pairs13", "pairs14")):
+        if not (nb_scalings[i] or coulombic_scalings[i]):
+            continue
+        for pair in pairs_dict[pair_type]:
             pair_name = "-".join(sorted([x.atom_type.name for x in pair]))
             if pair_name not in set_pairs:
                 special_lj.params[pair_name] = {"sigma": 0.0, "epsilon": 0.0}
