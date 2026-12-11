@@ -1688,6 +1688,7 @@ class Topology:
             The arguments to specific file savers listed below(as extensions):
             * json: types, update, indent
             * gro: precision
+            * gsd: base_units, shift_coords, write_special_pairs, precision
             * lammps/lammpsdata: atom_style
         """
         if not isinstance(filename, Path):
