@@ -52,6 +52,7 @@ class Molecule(GMSOBase):
     isrigid_: bool = Field(
         False,
         description="Indicate whether the molecule is rigid",
+        alias="isrigid",
     )
     model_config = ConfigDict(
         alias_to_fields={

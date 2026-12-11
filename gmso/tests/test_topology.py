@@ -6,6 +6,7 @@ import pytest
 import unyt as u
 from unyt.testing import assert_allclose_units
 
+from gmso.abc.abstract_site import Molecule, Residue
 from gmso.core.angle import Angle
 from gmso.core.angle_type import AngleType
 from gmso.core.atom import Atom
@@ -867,24 +868,107 @@ class TestTopology(BaseTest):
     def test_iter_sites_by_residue(self, labeled_top):
         residues = labeled_top.unique_site_labels("residue", name_only=False)
         for residue in residues:
-            for site in labeled_top.iter_sites_by_residue(residue):
+            sites = list(labeled_top.iter_sites_by_residue(residue))
+            assert sites
+            for site in sites:
                 assert site.residue == residue
 
         residue_names = labeled_top.unique_site_labels("residue", name_only=True)
         for residue_name in residue_names:
-            for site in labeled_top.iter_sites_by_residue(residue_name):
+            sites = list(labeled_top.iter_sites_by_residue(residue_name))
+            assert sites
+            for site in sites:
                 assert site.residue.name == residue_name
 
     def test_iter_sites_by_molecule(self, labeled_top):
         molecules = labeled_top.unique_site_labels("molecule", name_only=False)
         for molecule in molecules:
-            for site in labeled_top.iter_sites_by_molecule(molecule):
-                assert site.residue == molecule
+            sites = list(labeled_top.iter_sites_by_molecule(molecule))
+            assert sites
+            for site in sites:
+                assert site.molecule == molecule
 
         molecule_names = labeled_top.unique_site_labels("molecule", name_only=True)
         for molecule_name in molecule_names:
-            for site in labeled_top.iter_sites_by_molecule(molecule_name):
+            sites = list(labeled_top.iter_sites_by_molecule(molecule_name))
+            assert sites
+            for site in sites:
                 assert site.molecule.name == molecule_name
+
+    def test_iter_sites_residue_multichain_tuples(self):
+        top = Topology()
+        a1 = Atom(name="CA_A", residue=("ALA", 5, "A"))
+        a2 = Atom(name="CB_A", residue=("ALA", 5, "A"))
+        a_ins = Atom(name="CA_A_ins", residue=("ALA", 5, "A", "A"))
+        b1 = Atom(name="CA_B", residue=("ALA", 5, "B"))
+        for atom in (a1, a2, a_ins, b1):
+            top.add_site(atom)
+        vs = VirtualSite(name="VS_A", parent_sites=[a1, a2], residue=("ALA", 5, "A"))
+        top._add_virtual_site(vs)
+
+        assert list(top.iter_sites("residue", ("ALA", 5))) == [a1, a2, a_ins, b1]
+        assert list(top.iter_sites("residue", ("ALA", 5, "A"))) == [a1, a2, a_ins]
+        assert list(top.iter_sites("residue", ("ALA", 5, "B"))) == [b1]
+        assert list(top.iter_sites("residue", ("ALA", 5, "A", None))) == [a1, a2]
+        assert list(top.iter_sites("residue", ("ALA", 5, "A", "A"))) == [a_ins]
+        assert list(
+            top.iter_sites("residue", Residue(name="ALA", number=5, chain_id="A"))
+        ) == [a1, a2]
+        assert list(
+            top.iter_sites("residue", Residue(name="ALA", number=5, chain_id="B"))
+        ) == [b1]
+        assert list(
+            top.iter_sites(
+                "residue",
+                Residue(name="ALA", number=5, chain_id="A", insertion_code="A"),
+            )
+        ) == [a_ins]
+
+        assert list(top.iter_sites_and_virtual_sites("residue", ("ALA", 5))) == [
+            a1,
+            a2,
+            a_ins,
+            b1,
+            vs,
+        ]
+        assert list(top.iter_sites_and_virtual_sites("residue", ("ALA", 5, "A"))) == [
+            a1,
+            a2,
+            a_ins,
+            vs,
+        ]
+        assert list(
+            top.iter_sites_and_virtual_sites("residue", ("ALA", 5, "A", None))
+        ) == [a1, a2, vs]
+
+        assert list(top.iter_sites_by_residue(("ALA", 5))) == [a1, a2, a_ins, b1]
+        assert list(top.iter_sites_by_residue(("ALA", 5, "A"))) == [a1, a2, a_ins]
+        assert list(top.iter_sites_by_residue(("ALA", 5, "B"))) == [b1]
+        assert list(top.iter_sites_by_residue(("ALA", 5, "A", "A"))) == [a_ins]
+        assert list(
+            top.iter_sites_by_residue(Residue(name="ALA", number=5, chain_id="B"))
+        ) == [b1]
+
+        for bad_tuple in [("ALA",), ("ALA", 5, "A", "A", "extra")]:
+            with pytest.raises(ValueError, match="Residue tuple"):
+                list(top.iter_sites("residue", bad_tuple))
+
+    def test_iter_sites_molecule_tuples(self):
+        top = Topology()
+        a1 = Atom(name="C1", molecule=Molecule(name="ETH", number=0, isrigid=True))
+        a2 = Atom(name="C2", molecule=Molecule(name="ETH", number=1, isrigid=False))
+        top.add_site(a1)
+        top.add_site(a2)
+
+        assert list(top.iter_sites("molecule", ("ETH", 0))) == [a1]
+        assert list(top.iter_sites("molecule", ("ETH", 0, True))) == [a1]
+        assert list(top.iter_sites("molecule", ("ETH", 0, False))) == []
+        assert list(top.iter_sites_by_molecule(("ETH", 0))) == [a1]
+        assert list(top.iter_sites_by_molecule(("ETH", 1, False))) == [a2]
+
+        for bad_tuple in [("ETH",), ("ETH", 0, True, "extra")]:
+            with pytest.raises(ValueError, match="sequence of"):
+                list(top.iter_sites("molecule", bad_tuple))
 
     @pytest.mark.parametrize(
         "connections",
