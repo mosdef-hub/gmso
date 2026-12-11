@@ -52,6 +52,7 @@ class Molecule(GMSOBase):
     isrigid_: bool = Field(
         False,
         description="Indicate whether the molecule is rigid",
+        alias="isrigid",
     )
     model_config = ConfigDict(
         alias_to_fields={
@@ -91,11 +92,18 @@ class Molecule(GMSOBase):
 
 class Residue(GMSOBase):
     def __repr__(self):
-        return f"Residue(name={self.name}, number={self.number}"
+        parts = [f"name={self.name}", f"number={self.number}"]
+        if self.chain_id is not None:
+            parts.append(f"chain_id={self.chain_id!r}")
+        if self.insertion_code is not None:
+            parts.append(f"insertion_code={self.insertion_code!r}")
+        return f"Residue({', '.join(parts)})"
 
     __iterable_attributes__: ClassVar[set] = {
         "name",
         "number",
+        "chain_id",
+        "insertion_code",
     }
 
     __base_doc__: ClassVar[str] = "Residue label for interaction sites."
@@ -111,10 +119,22 @@ class Residue(GMSOBase):
         description="The index/number of the residue",
         alias="number",
     )
+    chain_id_: str | None = Field(
+        None,
+        description="Chain identifier of the residue",
+        alias="chain_id",
+    )
+    insertion_code_: str | None = Field(
+        None,
+        description="PDB/mmCIF insertion code of the residue",
+        alias="insertion_code",
+    )
     model_config = ConfigDict(
         alias_to_fields={
             "name": "name_",
             "number": "number_",
+            "chain_id": "chain_id_",
+            "insertion_code": "insertion_code_",
         }
     )
 
@@ -127,6 +147,16 @@ class Residue(GMSOBase):
     def number(self) -> int:
         """Return the index/number of the residue."""
         return self.__dict__.get("number_")
+
+    @property
+    def chain_id(self) -> str | None:
+        """Return the chain identifier of the residue."""
+        return self.__dict__.get("chain_id_")
+
+    @property
+    def insertion_code(self) -> str | None:
+        """Return the insertion code of the residue."""
+        return self.__dict__.get("insertion_code_")
 
     def __hash__(self):
         return hash(tuple([(name, val) for name, val in self.__dict__.items()]))
@@ -314,8 +344,22 @@ class Site(GMSOBase):
     @field_validator("residue_")
     def parse_residue(cls, value):
         if isinstance(value, (tuple, list)):
-            assert len(value) == 2
-            value = Residue(name=value[0], number=value[1])
+            if len(value) == 2:
+                value = Residue(name=value[0], number=value[1])
+            elif len(value) == 3:
+                value = Residue(name=value[0], number=value[1], chain_id=value[2])
+            elif len(value) == 4:
+                value = Residue(
+                    name=value[0],
+                    number=value[1],
+                    chain_id=value[2],
+                    insertion_code=value[3],
+                )
+            else:
+                raise ValueError(
+                    "Residue tuple must have 2, 3, or 4 elements "
+                    "(name, number[, chain_id[, insertion_code]])."
+                )
         return value
 
     @field_validator("molecule_")

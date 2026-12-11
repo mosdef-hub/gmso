@@ -100,6 +100,66 @@ class TestConvertMBuild(BaseTest):
         compound = to_mbuild(top)
         assert [p.formal_charge for p in compound.particles()] == [None, 0, -1]
 
+    @pytest.mark.skipif(
+        has_mbuild and not hasattr(mb.Compound(), "residue_number"),
+        reason="This version of mBuild has no residue_number or chain_id",
+    )
+    def test_round_trip_residue_identity(self):
+        def make_residue(name, number, x_offset, insertion_code=None):
+            res = mb.Compound(name=name)
+            res.residue_number = number
+            if insertion_code is not None:
+                res.insertion_code = insertion_code
+            n_atom = mb.Particle(name="N", element="N", pos=[x_offset, 0.0, 0.0])
+            ca_atom = mb.Particle(
+                name="CA", element="C", pos=[x_offset + 0.15, 0.0, 0.0]
+            )
+            res.add([n_atom, ca_atom])
+            res.add_bond((n_atom, ca_atom), bond_order=1.0)
+            return res
+
+        chain_a = mb.Compound(name="A")
+        chain_a.chain_id = "A"
+        chain_a.add(
+            [
+                make_residue("ALA", 5, 0.0),
+                make_residue("GLY", 5, 0.5, insertion_code="A"),
+            ]
+        )
+        chain_b = mb.Compound(name="B")
+        chain_b.chain_id = "B"
+        chain_b.add(make_residue("ALA", 5, 1.0))
+
+        system = mb.Compound(name="dimer")
+        system.add([chain_a, chain_b])
+
+        top = from_mbuild(system)
+        unique_residues = list(top.unique_site_labels("residue"))
+        assert len(unique_residues) == 3
+        assert [
+            (r.name, r.number, r.chain_id, r.insertion_code) for r in unique_residues
+        ] == [
+            ("ALA", 5, "A", None),
+            ("GLY", 5, "A", "A"),
+            ("ALA", 5, "B", None),
+        ]
+
+        rebuilt = to_mbuild(top)
+        assert [(c.name, c.chain_id) for c in rebuilt.children] == [
+            ("A", "A"),
+            ("B", "B"),
+        ]
+        rebuilt_residues = [
+            (r.name, r.residue_number, chain.chain_id, r.insertion_code)
+            for chain in rebuilt.children
+            for r in chain.children
+        ]
+        assert rebuilt_residues == [
+            ("ALA", 5, "A", None),
+            ("GLY", 5, "A", "A"),
+            ("ALA", 5, "B", None),
+        ]
+
     def test_round_trip_bond_order(self):
         formaldehyde = mb.Compound(name="FOR")
         carbon = mb.Particle(name="C", element="C")

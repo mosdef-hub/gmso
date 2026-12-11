@@ -169,10 +169,10 @@ def to_mbuild(topology: Topology, infer_hierarchy: bool = True) -> "mb.Compound"
         compound.add(particle_list)
 
     else:
-        molecule_list = []
+        has_residue_attrs = hasattr(compound, "residue_number")
+        chains = {}
+        top_level = []
         for molecule_tag in topology.unique_site_labels(label_type="molecule"):
-            mb_molecule = mb.Compound()
-            mb_molecule.name = molecule_tag.name if molecule_tag else "DefaultMolecule"
             residue_dict = {}
             residue_dict_particles = {}
 
@@ -184,22 +184,38 @@ def to_mbuild(topology: Topology, infer_hierarchy: bool = True) -> "mb.Compound"
             for site in sites_iter:
                 particle = _parse_particle(particle_map, site)
                 # Try to add the particle to a residue level
-                residue_tag = (
-                    site.residue
-                    if site.residue
-                    else Residue(name="DefaultResidue", number=0)
-                )  # the 0 idx is placeholder and does nothing
+                residue_tag = site.residue
                 if residue_tag in residue_dict:
                     residue_dict_particles[residue_tag] += [particle]
                 else:
-                    residue_dict[residue_tag] = mb.Compound(name=residue_tag.name)
+                    res_name = (
+                        residue_tag.name
+                        if residue_tag is not None
+                        else "DefaultResidue"
+                    )
+                    res_comp = mb.Compound(name=res_name)
+                    if has_residue_attrs and residue_tag is not None:
+                        res_comp.residue_number = residue_tag.number
+                        if residue_tag.insertion_code:
+                            res_comp.insertion_code = residue_tag.insertion_code
+                    residue_dict[residue_tag] = res_comp
                     residue_dict_particles[residue_tag] = [particle]
 
             for key, item in residue_dict.items():
                 item.add(residue_dict_particles[key])
-                molecule_list.append(item)
+                chain_id = key.chain_id if key is not None else None
+                if chain_id:
+                    if chain_id not in chains:
+                        chain_comp = mb.Compound(name=chain_id)
+                        if hasattr(chain_comp, "chain_id"):
+                            chain_comp.chain_id = chain_id
+                        chains[chain_id] = chain_comp
+                        top_level.append(chain_comp)
+                    chains[chain_id].add(item)
+                else:
+                    top_level.append(item)
 
-        compound.add(molecule_list)
+        compound.add(top_level)
     for connect in topology.bonds:
         compound.add_bond(
             (
@@ -320,21 +336,52 @@ def _parse_molecule_residue(site_map, compound):
 
         for particle in molecule:
             """Parse residue information"""
-            residue_tag = particle if not particle.n_direct_bonds else particle.parent
-            if residue_tag.name in residue_tracker:
-                if residue_tag not in residue_tracker[residue_tag.name]:
-                    residue_tracker[residue_tag.name][residue_tag] = len(
-                        residue_tracker[residue_tag.name]
-                    )
+            stored_residue = _find_residue(particle)
+            if stored_residue is not None:
+                residue_tag = stored_residue
+                residue_number = stored_residue.residue_number
             else:
-                residue_tracker[residue_tag.name] = {residue_tag: 0}
+                residue_tag = (
+                    particle if not particle.n_direct_bonds else particle.parent
+                )
+                if residue_tag.name in residue_tracker:
+                    if residue_tag not in residue_tracker[residue_tag.name]:
+                        residue_tracker[residue_tag.name][residue_tag] = len(
+                            residue_tracker[residue_tag.name]
+                        )
+                else:
+                    residue_tracker[residue_tag.name] = {residue_tag: 0}
+                residue_number = residue_tracker[residue_tag.name][residue_tag]
 
-            residue_number = residue_tracker[residue_tag.name][residue_tag]
-            site_map[particle]["residue"] = (residue_tag.name, residue_number)
+            chain_id = _find_chain_id(particle)
+            insertion_code = getattr(residue_tag, "insertion_code", None)
+            site_map[particle]["residue"] = Residue(
+                name=residue_tag.name,
+                number=residue_number,
+                chain_id=chain_id,
+                insertion_code=insertion_code,
+            )
             site_map[particle]["molecule"] = (
                 molecule_tag.name,
                 molecule_number,
             )
+
+
+def _find_residue(particle):
+    """Return the nearest ancestor (or particle) with a stored residue_number."""
+    for comp in (particle, *particle.ancestors()):
+        if getattr(comp, "residue_number", None) is not None:
+            return comp
+    return None
+
+
+def _find_chain_id(particle):
+    """Return the nearest ancestor (or particle) chain_id, or None."""
+    for comp in (particle, *particle.ancestors()):
+        chain_id = getattr(comp, "chain_id", None)
+        if chain_id is not None:
+            return chain_id
+    return None
 
 
 def _parse_group(site_map, compound, custom_groups):
