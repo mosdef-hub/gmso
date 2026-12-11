@@ -184,7 +184,7 @@ def to_gsd_snapshot(
         snapshot, refs, rigid = to_gsd_snapshot(top)
 
     """
-    if int(hoomd_version[0]) < 4:
+    if has_hoomd and int(hoomd_version[0]) < 4:
         raise EngineIncompatibilityError(
             "GMSO is only compatible with HOOMD-blue >= 4.0"
         )
@@ -661,6 +661,10 @@ def _parse_particle_information(
         for rid, item in group_indices_map.items():
             group_indices_map[rid] = np.array(item, dtype=np.intp)
 
+        if not has_hoomd:
+            raise ImportError(
+                "HOOMD-blue is required to convert topologies with rigid bodies."
+            )
         rigid_constraint = hoomd.md.constrain.Rigid()
         mol_count = 0
 
@@ -713,7 +717,7 @@ def _parse_particle_information(
     charge_factor = charge_factor.to_value(u.elementary_charge)
 
     # --- Write snapshot ---
-    is_hoomd_snapshot = isinstance(snapshot, hoomd.Snapshot)
+    is_hoomd_snapshot = has_hoomd and isinstance(snapshot, hoomd.Snapshot)
     snapshot.particles.N = n_particles + n_rigid
     snapshot.particles.types = unique_types
 
@@ -777,7 +781,7 @@ def _parse_pairs_information(snapshot, top, site_indexMap, n_rigid=0):
             (site_indexMap[pair[0]] + n_rigid, site_indexMap[pair[1]] + n_rigid)
         )
 
-    if isinstance(snapshot, hoomd.Snapshot):
+    if has_hoomd and isinstance(snapshot, hoomd.Snapshot):
         snapshot.pairs.N = len(pairs)
         snapshot.pairs.group[:] = np.reshape(pairs, (-1, 2))
         snapshot.pairs.types = pair_types
@@ -835,7 +839,7 @@ def _parse_bond_information(snapshot, top, site_indexMap, n_rigid=0):
     type_to_id = {btype: i for i, btype in enumerate(unique_bond_types)}
     bond_typeids = [type_to_id[btype] for btype in bond_types]  # O(n)
 
-    if isinstance(snapshot, hoomd.Snapshot):
+    if has_hoomd and isinstance(snapshot, hoomd.Snapshot):
         snapshot.bonds.types = unique_bond_types
         snapshot.bonds.typeid[:] = bond_typeids
         snapshot.bonds.group[:] = bond_groups
@@ -888,7 +892,7 @@ def _parse_angle_information(snapshot, top, site_indexMap, n_rigid=0):
     type_to_id = {atype: i for i, atype in enumerate(unique_angle_types)}
     angle_typeids = [type_to_id[atype] for atype in angle_types]
 
-    if isinstance(snapshot, hoomd.Snapshot):
+    if has_hoomd and isinstance(snapshot, hoomd.Snapshot):
         snapshot.angles.types = unique_angle_types
         snapshot.angles.typeid[:] = angle_typeids
         snapshot.angles.group[:] = np.reshape(angle_groups, (-1, 3))
@@ -940,7 +944,7 @@ def _parse_dihedral_information(snapshot, top, site_indexMap, n_rigid=0):
     type_to_id = {dtype: i for i, dtype in enumerate(unique_dihedral_types)}
     dihedral_typeids = [type_to_id[dtype] for dtype in dihedral_types]
 
-    if isinstance(snapshot, hoomd.Snapshot):
+    if has_hoomd and isinstance(snapshot, hoomd.Snapshot):
         snapshot.dihedrals.types = unique_dihedral_types
         snapshot.dihedrals.typeid[:] = dihedral_typeids
         snapshot.dihedrals.group[:] = np.reshape(dihedral_groups, (-1, 4))
@@ -991,7 +995,7 @@ def _parse_improper_information(snapshot, top, site_indexMap, n_rigid=0):
     type_to_id = {itype: i for i, itype in enumerate(unique_improper_types)}
     improper_typeids = [type_to_id[itype] for itype in improper_types]
 
-    if isinstance(snapshot, hoomd.Snapshot):
+    if has_hoomd and isinstance(snapshot, hoomd.Snapshot):
         snapshot.impropers.types = unique_improper_types
         snapshot.impropers.typeid[0:] = improper_typeids
         snapshot.impropers.group[0:] = np.reshape(improper_groups, (-1, 4))
