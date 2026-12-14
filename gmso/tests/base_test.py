@@ -5,7 +5,6 @@ import mbuild as mb
 import numpy as np
 import pytest
 import unyt as u
-
 from mbuild import Polymer
 
 from gmso.core.angle import Angle
@@ -609,9 +608,7 @@ class BaseTest:
                 ch2["up"].translate([x, y, z])
                 ch2.add(mb.Port(anchor=ch2[0], orientation=vec), "down")
                 ch2["down"].translate(vec)
-                pentane = Polymer(
-                    monomers=[ch2], end_groups=[ch3, mb.clone(ch3)]
-                )
+                pentane = Polymer(monomers=[ch2], end_groups=[ch3, mb.clone(ch3)])
                 pentane.build(n=3)
                 self.add(pentane, label="PNT")
 

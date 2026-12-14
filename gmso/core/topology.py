@@ -1401,22 +1401,8 @@ class Topology:
 
         return ff
 
-    def iter_sites_and_virtual_sites(self, key, value):
-        """Iterate through this topology's sites based on certain attribute and their values.
-
-        Parameters
-        ----------
-        key: str
-            The attribute of the site to look for
-        value:
-            The value that the given attribute should be equal to
-
-        Yields
-        ------
-        gmso.abc.abstract_site.Site
-            The site where getattr(site, key) == value
-        """
-
+    def _iter_sites_from(self, sites, key, value):
+        """Yield sites from an iterable whose attribute ``key`` matches ``value``."""
         if key not in Site.__iterable_attributes__:
             raise ValueError(
                 f"`{key}` is not an iterable attribute for Site. "
@@ -1428,33 +1414,85 @@ class Topology:
                 "Expected `value` to be something other than None. Provided None."
             )
         if key in ("molecule", "residue") and isinstance(value, str):
-            for site in itertools.chain(self._sites, self._virtual_sites):
+            for site in sites:
                 if getattr(site, key) and getattr(site, key).name == value:
                     yield site
-        elif isinstance(value, (tuple, list)):
-            containers_dict = {"molecule": Molecule, "residue": Residue}
+        elif key == "molecule" and isinstance(value, (tuple, list)):
             if len(value) == 2:
-                tmp = containers_dict[key](name=value[0], number=value[1])
+                tmp = Molecule(name=value[0], number=value[1])
+                match_tuple = (tmp.name, tmp.number)
             elif len(value) == 3:
-                tmp = containers_dict[key](
-                    name=value[0], number=value[1], isrigid=value[2]
+                tmp = Molecule(name=value[0], number=value[1], isrigid=value[2])
+                match_tuple = (tmp.name, tmp.number, tmp.isrigid)
+            else:
+                raise ValueError(
+                    f"Argument value was passed as {value}, but should be a "
+                    "sequence of (name, number[, isrigid]) where name is str, "
+                    "number is int, and isrigid is bool."
+                )
+            for site in sites:
+                if site.molecule and site.molecule == match_tuple:
+                    yield site
+        elif key == "residue" and isinstance(value, (tuple, list)):
+            if len(value) == 2:
+                tmp = Residue(name=value[0], number=value[1])
+                match_tuple = (tmp.name, tmp.number)
+            elif len(value) == 3:
+                tmp = Residue(name=value[0], number=value[1], chain_id=value[2])
+                match_tuple = (tmp.name, tmp.number, tmp.chain_id)
+            elif len(value) == 4:
+                tmp = Residue(
+                    name=value[0],
+                    number=value[1],
+                    chain_id=value[2],
+                    insertion_code=value[3],
+                )
+                match_tuple = (
+                    tmp.name,
+                    tmp.number,
+                    tmp.chain_id,
+                    tmp.insertion_code,
                 )
             else:
                 raise ValueError(
-                    f"""
-                        Argument value was passed as {value},
-                        but should be an indexible iterable of
-                        [name, number, isrigid] where name is type string,
-                        number is type int, and isrigid is type bool.
-                    """
+                    "Residue tuple must have 2, 3, or 4 elements "
+                    "(name, number[, chain_id[, insertion_code]])."
                 )
-            for site in itertools.chain(self._sites, self._virtual_sites):
-                if getattr(site, key) and getattr(site, key) == tmp:
+            for site in sites:
+                if site.residue and site.residue == match_tuple:
                     yield site
         else:
-            for site in itertools.chain(self._sites, self._virtual_sites):
+            for site in sites:
                 if getattr(site, key) == value:
                     yield site
+
+    def iter_sites_and_virtual_sites(self, key, value):
+        """Iterate through this topology's sites and virtual sites by attribute value.
+
+        Parameters
+        ----------
+        key: str
+            The attribute of the site to look for.
+        value:
+            The value that the given attribute should match. When ``key`` is
+            ``"residue"``, ``value`` may be a residue name string, a
+            :class:`~gmso.abc.abstract_site.Residue` instance (matching all
+            fields), or a 2-, 3-, or 4-element tuple or list
+            ``(name, number[, chain_id[, insertion_code]])``. When ``key`` is
+            ``"molecule"``, ``value`` may be a molecule name string, a
+            :class:`~gmso.abc.abstract_site.Molecule` instance, or a 2- or
+            3-element tuple or list ``(name, number[, isrigid])``. Fields left
+            out of a partial tuple match any value, consistent with
+            ``Residue.__eq__`` and ``Molecule.__eq__``.
+
+        Yields
+        ------
+        gmso.abc.abstract_site.Site
+            Matching sites and virtual sites.
+        """
+        yield from self._iter_sites_from(
+            itertools.chain(self._sites, self._virtual_sites), key, value
+        )
 
     def iter_sites(self, key, value):
         """Iterate through this topology's sites based on certain attribute and their values.
@@ -1462,57 +1500,35 @@ class Topology:
         Parameters
         ----------
         key: str
-            The attribute of the site to look for
+            The attribute of the site to look for.
         value:
-            The value that the given attribute should be equal to
+            The value that the given attribute should match. When ``key`` is
+            ``"residue"``, ``value`` may be a residue name string, a
+            :class:`~gmso.abc.abstract_site.Residue` instance (matching all
+            fields), or a 2-, 3-, or 4-element tuple or list
+            ``(name, number[, chain_id[, insertion_code]])``. When ``key`` is
+            ``"molecule"``, ``value`` may be a molecule name string, a
+            :class:`~gmso.abc.abstract_site.Molecule` instance, or a 2- or
+            3-element tuple or list ``(name, number[, isrigid])``. Fields left
+            out of a partial tuple match any value, consistent with
+            ``Residue.__eq__`` and ``Molecule.__eq__``.
 
         Yields
         ------
         gmso.abc.abstract_site.Site
-            The site where getattr(site, key) == value
+            Matching sites.
         """
-
-        if key not in Site.__iterable_attributes__:
-            raise ValueError(
-                f"`{key}` is not an iterable attribute for Site. "
-                f"To check what the iterable attributes are see gmso.abc.abstract_site module."
-            )
-
-        if value is None:
-            raise ValueError(
-                "Expected `value` to be something other than None. Provided None."
-            )
-        if key in ("molecule", "residue") and isinstance(value, str):
-            for site in self._sites:
-                if getattr(site, key) and getattr(site, key).name == value:
-                    yield site
-        elif isinstance(value, (tuple, list)):
-            containers_dict = {"molecule": Molecule, "residue": Residue}
-            if len(value) == 2:
-                tmp = containers_dict[key](name=value[0], number=value[1])
-            elif len(value) == 3:
-                tmp = containers_dict[key](
-                    name=value[0], number=value[1], isrigid=value[2]
-                )
-            else:
-                raise ValueError(
-                    f"""
-                        Argument value was passed as {value},
-                        but should be an indexible iterable of
-                        [name, number, isrigid] where name is type string,
-                        number is type int, and isrigid is type bool.
-                    """
-                )
-            for site in self._sites:
-                if getattr(site, key) and getattr(site, key) == tmp:
-                    yield site
-        else:
-            for site in self._sites:
-                if getattr(site, key) == value:
-                    yield site
+        yield from self._iter_sites_from(self._sites, key, value)
 
     def iter_sites_by_residue(self, residue_tag):
-        """Iterate through this topology's sites which contain this specific residue name.
+        """Iterate through this topology's sites matching a residue name, tuple, or Residue.
+
+        Parameters
+        ----------
+        residue_tag : str, Residue, or tuple/list
+            Residue name string, :class:`~gmso.abc.abstract_site.Residue`, or
+            2-, 3-, or 4-element tuple ``(name, number[, chain_id[, insertion_code]])``.
+            Fields omitted from a partial tuple match any value.
 
         See Also
         --------
@@ -1524,10 +1540,17 @@ class Topology:
                 if site.residue and site.residue.name == residue_tag:
                     yield site
         else:
-            return self.iter_sites("residue", residue_tag)
+            yield from self.iter_sites("residue", residue_tag)
 
     def iter_sites_by_molecule(self, molecule_tag):
-        """Iterate through this topology's sites which contain this specific molecule name.
+        """Iterate through this topology's sites matching a molecule name, tuple, or Molecule.
+
+        Parameters
+        ----------
+        molecule_tag : str, Molecule, or tuple/list
+            Molecule name string, :class:`~gmso.abc.abstract_site.Molecule`, or
+            2- or 3-element tuple ``(name, number[, isrigid])``. Fields omitted
+            from a partial tuple match any value.
 
         See Also
         --------
@@ -1539,7 +1562,7 @@ class Topology:
                 if site.molecule and site.molecule.name == molecule_tag:
                     yield site
         else:
-            return self.iter_sites("molecule", molecule_tag)
+            yield from self.iter_sites("molecule", molecule_tag)
 
     def iter_connections_by_site(self, site, connections=None):
         """Iterate through this topology's connections which contain
