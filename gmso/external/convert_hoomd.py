@@ -608,6 +608,10 @@ def _parse_particle_information(
 
     # --- Rigid body handling ---
     if has_rigid:
+        if not has_hoomd:
+            raise ImportError(
+                "HOOMD-blue is required to convert topologies with rigid bodies."
+            )
         rigid_ids = np.array(rigid_ids, dtype=np.int64)
 
         # Validate hierarchy: all rigid sites must precede non-rigid sites
@@ -661,10 +665,6 @@ def _parse_particle_information(
         for rid, item in group_indices_map.items():
             group_indices_map[rid] = np.array(item, dtype=np.intp)
 
-        if not has_hoomd:
-            raise ImportError(
-                "HOOMD-blue is required to convert topologies with rigid bodies."
-            )
         rigid_constraint = hoomd.md.constrain.Rigid()
         mol_count = 0
 
