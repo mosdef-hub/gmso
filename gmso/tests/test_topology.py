@@ -905,6 +905,8 @@ class TestTopology(BaseTest):
             top.add_site(atom)
         vs = VirtualSite(name="VS_A", parent_sites=[a1, a2], residue=("ALA", 5, "A"))
         top._add_virtual_site(vs)
+        bare = Atom(name="BARE")
+        top.add_site(bare)
 
         assert list(top.iter_sites("residue", ("ALA", 5))) == [a1, a2, a_ins, b1]
         assert list(top.iter_sites("residue", ("ALA", 5, "A"))) == [a1, a2, a_ins]
@@ -959,8 +961,16 @@ class TestTopology(BaseTest):
         a2 = Atom(name="C2", molecule=Molecule(name="ETH", number=1, isrigid=False))
         top.add_site(a1)
         top.add_site(a2)
+        bare = Atom(name="BARE")
+        top.add_site(bare)
 
         assert list(top.iter_sites("molecule", ("ETH", 0))) == [a1]
+        assert list(
+            top.iter_sites("molecule", Molecule(name="ETH", number=0, isrigid=True))
+        ) == [a1]
+        assert list(
+            top.iter_sites_by_molecule(Molecule(name="ETH", number=1, isrigid=False))
+        ) == [a2]
         assert list(top.iter_sites("molecule", ("ETH", 0, True))) == [a1]
         assert list(top.iter_sites("molecule", ("ETH", 0, False))) == []
         assert list(top.iter_sites_by_molecule(("ETH", 0))) == [a1]

@@ -86,8 +86,9 @@ class Molecule(GMSOBase):
             return all(
                 val1 == val2 for val1, val2 in zip(self.__dict__.values(), other)
             )
-        else:
-            return self.__dict__ == other.__dict__
+        if not isinstance(other, Molecule):
+            return NotImplemented
+        return self.__dict__ == other.__dict__
 
 
 class Residue(GMSOBase):
@@ -167,8 +168,9 @@ class Residue(GMSOBase):
             return all(
                 val1 == val2 for val1, val2 in zip(self.__dict__.values(), other)
             )
-        else:
-            return self.__dict__ == other.__dict__
+        if not isinstance(other, Residue):
+            return NotImplemented
+        return self.__dict__ == other.__dict__
 
 
 SiteT = TypeVar("SiteT", bound="Site")
