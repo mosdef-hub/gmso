@@ -188,6 +188,14 @@ def to_gsd_snapshot(
         raise EngineIncompatibilityError(
             "GMSO is only compatible with HOOMD-blue >= 4.0"
         )
+    from gmso.core.soa_topology import SoATopology
+
+    if isinstance(top, SoATopology):
+        return top.to_gsd_snapshot(
+            base_units=base_units,
+            shift_coords=shift_coords,
+            parse_special_pairs=parse_special_pairs,
+        )
     base_units = _validate_base_units(base_units, top, auto_scale)
     gsd_snapshot = gsd.hoomd.Frame()
 
