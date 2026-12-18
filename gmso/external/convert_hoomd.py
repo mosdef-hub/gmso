@@ -188,10 +188,14 @@ def to_gsd_snapshot(
         raise EngineIncompatibilityError(
             "GMSO is only compatible with HOOMD-blue >= 4.0"
         )
-    from gmso.core.soa_topology import SoATopology
-
-    if isinstance(top, SoATopology):
-        return top.to_gsd_snapshot(
+    if (
+        getattr(top, "_soa", None) is not None
+        and not auto_scale
+        and not any(m.isrigid for m in top._soa.molecule_table)
+    ):
+        return top._soa.to_gsd_snapshot(
+            box=top.box,
+            scaling_factors=top._scaling_factors,
             base_units=base_units,
             shift_coords=shift_coords,
             parse_special_pairs=parse_special_pairs,
@@ -544,7 +548,7 @@ def _parse_particle_information(
     charges = []
     rigid_ids = []
     n_prior_molecules = 0
-    has_rigid = any(site.molecule.isrigid for site in top.sites)
+    has_rigid = any(site.molecule and site.molecule.isrigid for site in top.sites)
 
     if has_rigid:
         logger.warning(
@@ -2349,10 +2353,13 @@ def _organize_generate_topology_molecule_info(top):
         return max(molecule.number, 0)
 
     # Group sites in one pass while preserving first-seen molecule order from top.sites.
+    from gmso.abc.abstract_site import Molecule
+
+    default_molecule = Molecule(name="", number=0)
     sites_by_molecule = {}
     has_rigid = False
     for site in top.sites:
-        molecule = site.molecule
+        molecule = site.molecule if site.molecule is not None else default_molecule
         if molecule.isrigid:
             has_rigid = True
         mol_sites = sites_by_molecule.get(molecule)

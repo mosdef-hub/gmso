@@ -1,4 +1,4 @@
-// Fast CSR topology kernels for SoATopology.
+// Fast CSR topology kernels for gmso.Topology.
 // Compiled on demand with g++ -O3 -march=native -shared -fPIC.
 
 #include <algorithm>

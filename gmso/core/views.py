@@ -2,6 +2,7 @@ import itertools
 import uuid
 from collections import defaultdict
 
+from gmso.core._soa_store import ConnectionProxy, SiteProxy
 from gmso.core.angle import Angle
 from gmso.core.angle_type import AngleType
 from gmso.core.atom import Atom
@@ -22,6 +23,8 @@ potential_attribute_map = {
     Angle: "angle_type",
     Dihedral: "dihedral_type",
     Improper: "improper_type",
+    SiteProxy: "atom_type",
+    ConnectionProxy: "connection_type",
 }
 
 
@@ -232,8 +235,8 @@ class AtomTypesView(TopologyPotentialView):
     @staticmethod
     def _build_iterator(topology, include_virtual_types):
         if include_virtual_types:
-            return itertools.chain(topology._sites, topology._virtual_sites)
-        return topology._sites
+            return itertools.chain(topology.sites, topology._virtual_sites)
+        return topology.sites
 
     def __call__(
         self,

@@ -1,4 +1,4 @@
-"""Columnar (Structure-of-Arrays) backing store for GMSO Topology with lazy proxies."""
+"""Internal columnar (Structure-of-Arrays) backing store for gmso.Topology."""
 
 from __future__ import annotations
 
@@ -9,17 +9,22 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
-import gsd.hoomd
 import numpy as np
 import unyt as u
+from boltons.setutils import IndexedSet
 
 from gmso.abc.abstract_site import Molecule, Residue
+from gmso.core.angle import Angle
+from gmso.core.atom import Atom
+from gmso.core.bond import Bond
 from gmso.core.box import Box
+from gmso.core.dihedral import Dihedral
 from gmso.core.element import (
     Element,
     element_by_atomic_number,
     element_by_symbol,
 )
+from gmso.core.improper import Improper
 from gmso.utils.geometry import coord_shift
 from gmso.utils.sorting import _natural_sort_key
 
@@ -28,12 +33,28 @@ _CPP_PATH = Path(__file__).resolve().parent / "_soa_kernels.cpp"
 _KERNELS: ctypes.CDLL | None = None
 _KERNELS_TRIED = False
 
+_MD_UNITS = {
+    "energy": u.unyt_quantity(1.0, u.kJ / u.mol),
+    "length": u.unyt_quantity(1.0, u.nm),
+    "mass": u.unyt_quantity(1.0, u.amu),
+    "angle": u.unyt_quantity(1.0, u.rad),
+    "dimensionless": u.unyt_quantity(1.0, u.dimensionless),
+}
+
+_AKMA_UNITS = {
+    "energy": u.unyt_quantity(1.0, u.kcal / u.mol),
+    "length": u.unyt_quantity(1.0, u.angstrom),
+    "mass": u.unyt_quantity(1.0, u.amu),
+    "angle": u.unyt_quantity(1.0, u.rad),
+    "dimensionless": u.unyt_quantity(1.0, u.dimensionless),
+}
+
 
 def _load_kernels() -> ctypes.CDLL | None:
     """Compile (if needed) and load the optional C++ CSR topology kernel library.
 
     Returns ``None`` when ``GMSO_SOA_PURE_PYTHON=1`` or when a C++ compiler is
-    unavailable, in which case ``SoATopology`` uses its pure-NumPy/Python path.
+    unavailable. In that case, ``_SoAStore`` uses its pure-Python/NumPy path.
     """
     global _KERNELS, _KERNELS_TRIED
     if os.environ.get("GMSO_SOA_PURE_PYTHON", "").lower() in ("1", "true", "yes"):
@@ -167,12 +188,12 @@ for _z in range(1, 119):
 
 
 class SiteProxy:
-    """Lightweight read/write proxy for a single site in a SoATopology."""
+    """Lightweight read/write proxy for a single site in a columnar Topology."""
 
-    __slots__ = ("_top", "_idx")
+    __slots__ = ("_store", "_idx")
 
-    def __init__(self, top: "SoATopology", idx: int):
-        self._top = top
+    def __init__(self, store: "_SoAStore", idx: int):
+        self._store = store
         self._idx = idx
 
     @property
@@ -181,66 +202,66 @@ class SiteProxy:
 
     @property
     def name(self) -> str:
-        return self._top.name_table[int(self._top.name_ids[self._idx])]
+        return self._store.name_table[int(self._store.name_ids[self._idx])]
 
     @name.setter
     def name(self, value: str) -> None:
-        self._top.name_ids[self._idx] = self._top._intern_name(str(value))
+        self._store.name_ids[self._idx] = self._store.intern_name(str(value))
 
     @property
     def position(self) -> u.unyt_array:
-        return self._top.positions[self._idx].copy() * self._top.positions_unit
+        return self._store.positions[self._idx].copy() * self._store.positions_unit
 
     @position.setter
     def position(self, value: Any) -> None:
         if isinstance(value, u.unyt_array):
-            arr = value.to_value(self._top.positions_unit)
+            arr = value.to_value(self._store.positions_unit)
         else:
             arr = np.asarray(value, dtype=np.float64)
-        self._top.positions[self._idx] = arr
+        self._store.positions[self._idx] = arr
 
     @property
     def mass(self) -> u.unyt_quantity | None:
-        val = float(self._top.masses[self._idx])
+        val = float(self._store.masses[self._idx])
         if np.isnan(val):
-            z = int(self._top.atomic_numbers[self._idx])
+            z = int(self._store.atomic_numbers[self._idx])
             if z > 0 and _ELEMENT_BY_Z[z] is not None:
                 return _ELEMENT_BY_Z[z].mass
             return None
-        return u.unyt_quantity(val, self._top.mass_unit)
+        return u.unyt_quantity(val, self._store.mass_unit)
 
     @mass.setter
     def mass(self, value: Any) -> None:
         if value is None:
-            self._top.masses[self._idx] = np.nan
+            self._store.masses[self._idx] = np.nan
         elif isinstance(value, u.unyt_array):
-            self._top.masses[self._idx] = np.float32(
-                value.to_value(self._top.mass_unit)
+            self._store.masses[self._idx] = np.float32(
+                value.to_value(self._store.mass_unit)
             )
         else:
-            self._top.masses[self._idx] = np.float32(value)
+            self._store.masses[self._idx] = np.float32(value)
 
     @property
     def charge(self) -> u.unyt_quantity | None:
-        val = float(self._top.charges[self._idx])
+        val = float(self._store.charges[self._idx])
         if np.isnan(val):
             return None
-        return u.unyt_quantity(val, self._top.charge_unit)
+        return u.unyt_quantity(val, self._store.charge_unit)
 
     @charge.setter
     def charge(self, value: Any) -> None:
         if value is None:
-            self._top.charges[self._idx] = np.nan
+            self._store.charges[self._idx] = np.nan
         elif isinstance(value, u.unyt_array):
-            self._top.charges[self._idx] = np.float32(
-                value.to_value(self._top.charge_unit)
+            self._store.charges[self._idx] = np.float32(
+                value.to_value(self._store.charge_unit)
             )
         else:
-            self._top.charges[self._idx] = np.float32(value)
+            self._store.charges[self._idx] = np.float32(value)
 
     @property
     def element(self) -> Element | None:
-        z = int(self._top.atomic_numbers[self._idx])
+        z = int(self._store.atomic_numbers[self._idx])
         if z <= 0 or z >= len(_ELEMENT_BY_Z):
             return None
         return _ELEMENT_BY_Z[z]
@@ -248,14 +269,14 @@ class SiteProxy:
     @element.setter
     def element(self, value: Element | int | str | None) -> None:
         if value is None:
-            self._top.atomic_numbers[self._idx] = 0
+            self._store.atomic_numbers[self._idx] = 0
         elif isinstance(value, Element):
-            self._top.atomic_numbers[self._idx] = np.uint8(value.atomic_number)
+            self._store.atomic_numbers[self._idx] = np.uint8(value.atomic_number)
         elif isinstance(value, (int, np.integer)):
-            self._top.atomic_numbers[self._idx] = np.uint8(value)
+            self._store.atomic_numbers[self._idx] = np.uint8(value)
         elif isinstance(value, str):
             el = element_by_symbol(value)
-            self._top.atomic_numbers[self._idx] = (
+            self._store.atomic_numbers[self._idx] = (
                 np.uint8(el.atomic_number) if el is not None else 0
             )
         else:
@@ -263,53 +284,61 @@ class SiteProxy:
 
     @property
     def atom_type(self) -> Any:
-        tid = int(self._top.atom_type_ids[self._idx])
+        tid = int(self._store.atom_type_ids[self._idx])
         if tid < 0:
             return None
-        return self._top.atom_type_table[tid]
+        return self._store.atom_type_table[tid]
 
     @atom_type.setter
     def atom_type(self, value: Any) -> None:
         if value is None:
-            self._top.atom_type_ids[self._idx] = -1
+            self._store.atom_type_ids[self._idx] = -1
         else:
-            self._top.atom_type_ids[self._idx] = self._top._intern_atom_type(value)
+            self._store.atom_type_ids[self._idx] = self._store.intern_atom_type(value)
 
     @property
     def molecule(self) -> Molecule | None:
-        mid = int(self._top.molecule_ids[self._idx])
+        mid = int(self._store.molecule_ids[self._idx])
         if mid < 0:
             return None
-        return self._top.molecule_table[mid]
+        return self._store.molecule_table[mid]
 
     @molecule.setter
     def molecule(self, value: Molecule | None) -> None:
         if value is None:
-            self._top.molecule_ids[self._idx] = -1
+            self._store.molecule_ids[self._idx] = -1
         else:
-            self._top.molecule_ids[self._idx] = self._top._intern_molecule(value)
+            self._store.molecule_ids[self._idx] = self._store.intern_molecule(value)
 
     @property
     def residue(self) -> Residue | None:
-        rid = int(self._top.residue_ids[self._idx])
+        rid = int(self._store.residue_ids[self._idx])
         if rid < 0:
             return None
-        return self._top.residue_table[rid]
+        return self._store.residue_table[rid]
 
     @residue.setter
     def residue(self, value: Residue | None) -> None:
         if value is None:
-            self._top.residue_ids[self._idx] = -1
+            self._store.residue_ids[self._idx] = -1
         else:
-            self._top.residue_ids[self._idx] = self._top._intern_residue(value)
+            self._store.residue_ids[self._idx] = self._store.intern_residue(value)
+
+    @property
+    def group(self) -> None:
+        return None
+
+    @property
+    def label(self) -> str:
+        return ""
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, SiteProxy):
             return False
-        return self._top is other._top and self._idx == other._idx
+        return self._store is other._store and self._idx == other._idx
 
     def __hash__(self) -> int:
-        return hash((id(self._top), self._idx))
+        return hash((id(self._store), self._idx))
 
     def __repr__(self) -> str:
         return f"<SiteProxy idx={self._idx} name={self.name!r}>"
@@ -318,27 +347,27 @@ class SiteProxy:
 class ConnectionProxy:
     """Lightweight read/write proxy for a bond, angle, dihedral, or improper."""
 
-    __slots__ = ("_top", "_kind", "_idx")
+    __slots__ = ("_store", "_kind", "_idx")
 
-    def __init__(self, top: "SoATopology", kind: str, idx: int):
-        self._top = top
+    def __init__(self, store: "_SoAStore", kind: str, idx: int):
+        self._store = store
         self._kind = kind
         self._idx = idx
 
     @property
     def member_indices(self) -> tuple[int, ...]:
-        members = self._top._get_member_array(self._kind)
+        members = self._store.get_member_array(self._kind)
         return tuple(int(x) for x in members[self._idx])
 
     @property
     def connection_members(self) -> tuple[SiteProxy, ...]:
-        members = self._top._get_member_array(self._kind)
-        top = self._top
-        return tuple(SiteProxy(top, int(x)) for x in members[self._idx])
+        members = self._store.get_member_array(self._kind)
+        store = self._store
+        return tuple(SiteProxy(store, int(x)) for x in members[self._idx])
 
     @property
     def connection_type(self) -> Any:
-        type_ids, table = self._top._get_type_store(self._kind)
+        type_ids, table = self._store.get_type_store(self._kind)
         tid = int(type_ids[self._idx])
         if tid < 0:
             return None
@@ -346,11 +375,11 @@ class ConnectionProxy:
 
     @connection_type.setter
     def connection_type(self, value: Any) -> None:
-        type_ids, _ = self._top._get_type_store(self._kind)
+        type_ids, _ = self._store.get_type_store(self._kind)
         if value is None:
             type_ids[self._idx] = -1
         else:
-            type_ids[self._idx] = self._top._intern_connection_type(self._kind, value)
+            type_ids[self._idx] = self._store.intern_connection_type(self._kind, value)
 
     @property
     def bond_type(self) -> Any:
@@ -404,114 +433,123 @@ class ConnectionProxy:
         if not isinstance(other, ConnectionProxy):
             return False
         return (
-            self._top is other._top
+            self._store is other._store
             and self._kind == other._kind
             and self._idx == other._idx
         )
 
     def __hash__(self) -> int:
-        return hash((id(self._top), self._kind, self._idx))
+        return hash((id(self._store), self._kind, self._idx))
 
     def __repr__(self) -> str:
-        return f"<ConnectionProxy kind={self._kind!r} idx={self._idx} members={self.member_indices}>"
+        return (
+            f"<ConnectionProxy kind={self._kind!r} idx={self._idx} "
+            f"members={self.member_indices}>"
+        )
 
 
 class SiteView(Sequence[SiteProxy]):
-    """Zero-allocation sequence view over sites in a SoATopology."""
+    """Zero-allocation sequence view over sites in a columnar Topology."""
 
-    __slots__ = ("_top",)
+    __slots__ = ("_store",)
 
-    def __init__(self, top: "SoATopology"):
-        self._top = top
+    def __init__(self, store: "_SoAStore"):
+        self._store = store
 
     def __len__(self) -> int:
-        return self._top.n_sites
+        return self._store.n_sites
 
     def __getitem__(self, index: int | slice) -> SiteProxy | list[SiteProxy]:
-        n = self._top.n_sites
+        n = self._store.n_sites
         if isinstance(index, slice):
             start, stop, step = index.indices(n)
-            return [SiteProxy(self._top, i) for i in range(start, stop, step)]
+            return [SiteProxy(self._store, i) for i in range(start, stop, step)]
         if index < 0:
             index += n
         if index < 0 or index >= n:
             raise IndexError(f"Site index {index} out of range for {n} sites")
-        return SiteProxy(self._top, int(index))
+        return SiteProxy(self._store, int(index))
 
     def __iter__(self) -> Iterator[SiteProxy]:
-        top = self._top
-        for i in range(top.n_sites):
-            yield SiteProxy(top, i)
+        store = self._store
+        for i in range(store.n_sites):
+            yield SiteProxy(store, i)
 
     def __contains__(self, item: object) -> bool:
         return (
             isinstance(item, SiteProxy)
-            and item._top is self._top
-            and 0 <= item._idx < self._top.n_sites
+            and item._store is self._store
+            and 0 <= item._idx < self._store.n_sites
         )
+
+    def index(self, item: object) -> int:
+        if isinstance(item, SiteProxy) and item._store is self._store:
+            if 0 <= item._idx < self._store.n_sites:
+                return item._idx
+        raise ValueError(f"{item!r} is not in SiteView")
 
 
 class ConnectionView(Sequence[ConnectionProxy]):
     """Zero-allocation sequence view over bonds, angles, dihedrals, or impropers."""
 
-    __slots__ = ("_top", "_kind")
+    __slots__ = ("_store", "_kind")
 
-    def __init__(self, top: "SoATopology", kind: str):
-        self._top = top
+    def __init__(self, store: "_SoAStore", kind: str):
+        self._store = store
         self._kind = kind
 
     def __len__(self) -> int:
-        return int(self._top._get_member_array(self._kind).shape[0])
+        return int(self._store.get_member_array(self._kind).shape[0])
 
-    def __getitem__(self, index: int | slice) -> ConnectionProxy | list[ConnectionProxy]:
+    def __getitem__(
+        self, index: int | slice
+    ) -> ConnectionProxy | list[ConnectionProxy]:
         n = len(self)
         if isinstance(index, slice):
             start, stop, step = index.indices(n)
             return [
-                ConnectionProxy(self._top, self._kind, i)
+                ConnectionProxy(self._store, self._kind, i)
                 for i in range(start, stop, step)
             ]
         if index < 0:
             index += n
         if index < 0 or index >= n:
             raise IndexError(f"{self._kind} index {index} out of range for {n}")
-        return ConnectionProxy(self._top, self._kind, int(index))
+        return ConnectionProxy(self._store, self._kind, int(index))
 
     def __iter__(self) -> Iterator[ConnectionProxy]:
-        top = self._top
+        store = self._store
         kind = self._kind
         for i in range(len(self)):
-            yield ConnectionProxy(top, kind, i)
+            yield ConnectionProxy(store, kind, i)
 
     def __contains__(self, item: object) -> bool:
         return (
             isinstance(item, ConnectionProxy)
-            and item._top is self._top
+            and item._store is self._store
             and item._kind == self._kind
             and 0 <= item._idx < len(self)
         )
 
+    def index(self, item: object) -> int:
+        if (
+            isinstance(item, ConnectionProxy)
+            and item._store is self._store
+            and item._kind == self._kind
+            and 0 <= item._idx < len(self)
+        ):
+            return item._idx
+        raise ValueError(f"{item!r} is not in ConnectionView")
 
-class SoATopology:
-    """Columnar (Structure-of-Arrays) topology with lazy GMSO-compatible proxy views."""
 
-    def __init__(
-        self,
-        name: str = "Topology",
-        box: Box | None = None,
-        periodicity: tuple[bool, bool, bool] | None = None,
-    ):
-        self.name = name
-        self.box = box
-        self.periodicity = periodicity
-        self.scaling_factors = np.array([[0.0, 0.0, 0.5], [0.0, 0.0, 0.5]], dtype=np.float64)
+class _SoAStore:
+    """Columnar Structure-of-Arrays backing store attached to a gmso.Topology."""
 
-        # Single unit descriptors for columnar site arrays.
+    def __init__(self) -> None:
         self.positions_unit = u.nm
         self.mass_unit = u.amu
         self.charge_unit = u.elementary_charge
 
-        # Site arrays.
         self.positions = np.empty((0, 3), dtype=np.float64)
         self.masses = np.empty((0,), dtype=np.float32)
         self.charges = np.empty((0,), dtype=np.float32)
@@ -521,7 +559,6 @@ class SoATopology:
         self.molecule_ids = np.empty((0,), dtype=np.int32)
         self.residue_ids = np.empty((0,), dtype=np.int32)
 
-        # Flyweight lookup tables for site metadata.
         self.name_table: list[str] = []
         self._name_to_id: dict[str, int] = {}
 
@@ -534,7 +571,6 @@ class SoATopology:
         self.residue_table: list[Residue] = []
         self._residue_to_id: dict[Residue, int] = {}
 
-        # Connection arrays.
         self.bond_members = np.empty((0, 2), dtype=np.int32)
         self.bond_type_ids = np.empty((0,), dtype=np.int32)
         self.bond_type_table: list[Any] = []
@@ -555,17 +591,16 @@ class SoATopology:
         self.improper_type_table: list[Any] = []
         self._improper_type_to_id: dict[int, int] = {}
 
-        # Cached lazy views (zero per-element allocation).
-        self._sites_view = SiteView(self)
-        self._bonds_view = ConnectionView(self, "bond")
-        self._angles_view = ConnectionView(self, "angle")
-        self._dihedrals_view = ConnectionView(self, "dihedral")
-        self._impropers_view = ConnectionView(self, "improper")
+        self.sites_view = SiteView(self)
+        self.bonds_view = ConnectionView(self, "bond")
+        self.angles_view = ConnectionView(self, "angle")
+        self.dihedrals_view = ConnectionView(self, "dihedral")
+        self.impropers_view = ConnectionView(self, "improper")
 
     # ------------------------------------------------------------------
-    # Interning helpers for flyweight tables
+    # Interning helpers
     # ------------------------------------------------------------------
-    def _intern_name(self, name: str) -> int:
+    def intern_name(self, name: str) -> int:
         nid = self._name_to_id.get(name)
         if nid is None:
             nid = len(self.name_table)
@@ -573,7 +608,7 @@ class SoATopology:
             self._name_to_id[name] = nid
         return nid
 
-    def _intern_atom_type(self, atom_type: Any) -> int:
+    def intern_atom_type(self, atom_type: Any) -> int:
         key = id(atom_type)
         tid = self._atom_type_to_id.get(key)
         if tid is None:
@@ -582,7 +617,7 @@ class SoATopology:
             self._atom_type_to_id[key] = tid
         return tid
 
-    def _intern_molecule(self, molecule: Molecule) -> int:
+    def intern_molecule(self, molecule: Molecule) -> int:
         mid = self._molecule_to_id.get(molecule)
         if mid is None:
             mid = len(self.molecule_table)
@@ -590,7 +625,7 @@ class SoATopology:
             self._molecule_to_id[molecule] = mid
         return mid
 
-    def _intern_residue(self, residue: Residue) -> int:
+    def intern_residue(self, residue: Residue) -> int:
         rid = self._residue_to_id.get(residue)
         if rid is None:
             rid = len(self.residue_table)
@@ -598,7 +633,7 @@ class SoATopology:
             self._residue_to_id[residue] = rid
         return rid
 
-    def _get_member_array(self, kind: str) -> np.ndarray:
+    def get_member_array(self, kind: str) -> np.ndarray:
         if kind == "bond":
             return self.bond_members
         if kind == "angle":
@@ -609,7 +644,7 @@ class SoATopology:
             return self.improper_members
         raise ValueError(f"Unknown connection kind: {kind}")
 
-    def _get_type_store(self, kind: str) -> tuple[np.ndarray, list[Any]]:
+    def get_type_store(self, kind: str) -> tuple[np.ndarray, list[Any]]:
         if kind == "bond":
             return self.bond_type_ids, self.bond_type_table
         if kind == "angle":
@@ -620,7 +655,7 @@ class SoATopology:
             return self.improper_type_ids, self.improper_type_table
         raise ValueError(f"Unknown connection kind: {kind}")
 
-    def _intern_connection_type(self, kind: str, conn_type: Any) -> int:
+    def intern_connection_type(self, kind: str, conn_type: Any) -> int:
         if kind == "bond":
             table, mapping = self.bond_type_table, self._bond_type_to_id
         elif kind == "angle":
@@ -641,7 +676,7 @@ class SoATopology:
         return tid
 
     # ------------------------------------------------------------------
-    # O(1) counts and lazy views
+    # Counts and memory accounting
     # ------------------------------------------------------------------
     @property
     def n_sites(self) -> int:
@@ -663,38 +698,6 @@ class SoATopology:
     def n_impropers(self) -> int:
         return int(self.improper_members.shape[0])
 
-    @property
-    def n_connections(self) -> int:
-        return self.n_bonds + self.n_angles + self.n_dihedrals + self.n_impropers
-
-    @property
-    def sites(self) -> SiteView:
-        return self._sites_view
-
-    @property
-    def bonds(self) -> ConnectionView:
-        return self._bonds_view
-
-    @property
-    def angles(self) -> ConnectionView:
-        return self._angles_view
-
-    @property
-    def dihedrals(self) -> ConnectionView:
-        return self._dihedrals_view
-
-    @property
-    def impropers(self) -> ConnectionView:
-        return self._impropers_view
-
-    def get_index(self, site: SiteProxy) -> int:
-        if isinstance(site, SiteProxy) and site._top is self:
-            return site._idx
-        raise ValueError(f"Site {site!r} does not belong to this SoATopology")
-
-    # ------------------------------------------------------------------
-    # Memory accounting
-    # ------------------------------------------------------------------
     @property
     def nbytes(self) -> int:
         return (
@@ -739,7 +742,7 @@ class SoATopology:
         }
 
     # ------------------------------------------------------------------
-    # Constructors: from_arrays and from_mbuild
+    # Bulk constructors
     # ------------------------------------------------------------------
     @classmethod
     def from_arrays(
@@ -759,88 +762,86 @@ class SoATopology:
         molecule_table: list[Molecule] | None = None,
         residue_ids: np.ndarray | None = None,
         residue_table: list[Residue] | None = None,
-        box: Box | None = None,
-        periodicity: tuple[bool, bool, bool] | None = None,
-        name: str = "Topology",
-    ) -> "SoATopology":
-        """Construct a SoATopology directly from NumPy arrays with zero object overhead."""
-        top = cls(name=name, box=box, periodicity=periodicity)
+    ) -> "_SoAStore":
+        """Build a columnar store directly from NumPy arrays."""
+        store = cls()
         pos = np.ascontiguousarray(positions, dtype=np.float64)
         if pos.ndim != 2 or pos.shape[1] != 3:
             raise ValueError(f"positions must have shape (N, 3), got {pos.shape}")
         n_sites = pos.shape[0]
-        top.positions = pos
+        store.positions = pos
 
         if atomic_numbers is not None:
-            top.atomic_numbers = np.ascontiguousarray(atomic_numbers, dtype=np.uint8)
+            store.atomic_numbers = np.ascontiguousarray(atomic_numbers, dtype=np.uint8)
         else:
-            top.atomic_numbers = np.zeros(n_sites, dtype=np.uint8)
+            store.atomic_numbers = np.zeros(n_sites, dtype=np.uint8)
 
         if masses is not None:
-            top.masses = np.ascontiguousarray(masses, dtype=np.float32)
+            store.masses = np.ascontiguousarray(masses, dtype=np.float32)
         else:
-            # Fill from element mass where atomic_number > 0, else NaN.
-            top.masses = _ELEMENT_MASS_BY_Z[top.atomic_numbers].copy()
+            store.masses = _ELEMENT_MASS_BY_Z[store.atomic_numbers].copy()
 
         if charges is not None:
-            top.charges = np.ascontiguousarray(charges, dtype=np.float32)
+            store.charges = np.ascontiguousarray(charges, dtype=np.float32)
         else:
-            top.charges = np.full(n_sites, np.nan, dtype=np.float32)
+            store.charges = np.full(n_sites, np.nan, dtype=np.float32)
 
         if name_ids is not None and name_table is not None:
-            top.name_ids = np.ascontiguousarray(name_ids, dtype=np.uint16)
-            top.name_table = list(name_table)
-            top._name_to_id = {s: i for i, s in enumerate(top.name_table)}
+            store.name_ids = np.ascontiguousarray(name_ids, dtype=np.uint16)
+            store.name_table = list(name_table)
+            store._name_to_id = {s: i for i, s in enumerate(store.name_table)}
         elif names is not None:
             ids = np.empty(n_sites, dtype=np.uint16)
             for i, s in enumerate(names):
-                ids[i] = top._intern_name(s)
-            top.name_ids = ids
+                ids[i] = store.intern_name(s)
+            store.name_ids = ids
         else:
-            top._intern_name("Atom")
-            top.name_ids = np.zeros(n_sites, dtype=np.uint16)
+            store.intern_name("Atom")
+            store.name_ids = np.zeros(n_sites, dtype=np.uint16)
 
         if atom_type_ids is not None:
-            top.atom_type_ids = np.ascontiguousarray(atom_type_ids, dtype=np.int32)
+            store.atom_type_ids = np.ascontiguousarray(atom_type_ids, dtype=np.int32)
             if atom_type_table is not None:
-                top.atom_type_table = list(atom_type_table)
-                top._atom_type_to_id = {
-                    id(at): i for i, at in enumerate(top.atom_type_table)
+                store.atom_type_table = list(atom_type_table)
+                store._atom_type_to_id = {
+                    id(at): i for i, at in enumerate(store.atom_type_table)
                 }
         else:
-            top.atom_type_ids = np.full(n_sites, -1, dtype=np.int32)
+            store.atom_type_ids = np.full(n_sites, -1, dtype=np.int32)
 
         if molecule_ids is not None:
-            top.molecule_ids = np.ascontiguousarray(molecule_ids, dtype=np.int32)
+            store.molecule_ids = np.ascontiguousarray(molecule_ids, dtype=np.int32)
             if molecule_table is not None:
-                top.molecule_table = list(molecule_table)
-                top._molecule_to_id = {
-                    m: i for i, m in enumerate(top.molecule_table)
+                store.molecule_table = list(molecule_table)
+                store._molecule_to_id = {
+                    m: i for i, m in enumerate(store.molecule_table)
                 }
         else:
-            top.molecule_ids = np.full(n_sites, -1, dtype=np.int32)
+            store.molecule_ids = np.full(n_sites, -1, dtype=np.int32)
 
         if residue_ids is not None:
-            top.residue_ids = np.ascontiguousarray(residue_ids, dtype=np.int32)
+            store.residue_ids = np.ascontiguousarray(residue_ids, dtype=np.int32)
             if residue_table is not None:
-                top.residue_table = list(residue_table)
-                top._residue_to_id = {
-                    r: i for i, r in enumerate(top.residue_table)
+                store.residue_table = list(residue_table)
+                store._residue_to_id = {
+                    r: i for i, r in enumerate(store.residue_table)
                 }
         else:
-            top.residue_ids = np.full(n_sites, -1, dtype=np.int32)
+            store.residue_ids = np.full(n_sites, -1, dtype=np.int32)
 
         if bond_members is not None and len(bond_members) > 0:
             bm = np.ascontiguousarray(bond_members, dtype=np.int32)
             if bm.ndim != 2 or bm.shape[1] != 2:
-                raise ValueError(f"bond_members must have shape (Nb, 2), got {bm.shape}")
-            top.bond_members = bm
-            top.bond_type_ids = np.full(bm.shape[0], -1, dtype=np.int32)
+                raise ValueError(
+                    f"bond_members must have shape (Nb, 2), got {bm.shape}"
+                )
+            store.bond_members = bm
+            store.bond_type_ids = np.full(bm.shape[0], -1, dtype=np.int32)
         else:
-            top.bond_members = np.empty((0, 2), dtype=np.int32)
-            top.bond_type_ids = np.empty((0,), dtype=np.int32)
+            store.bond_members = np.empty((0, 2), dtype=np.int32)
+            store.bond_type_ids = np.empty((0,), dtype=np.int32)
 
-        return top
+        return store
 
     @classmethod
     def from_replicated_arrays(
@@ -849,29 +850,8 @@ class SoATopology:
         counts: int | Sequence[int],
         *,
         positions: np.ndarray | None = None,
-        box: Box | None = None,
-        periodicity: tuple[bool, bool, bool] | None = None,
-        name: str = "Topology",
-    ) -> "SoATopology":
-        """Stamp one or more arbitrary molecule templates into flat SoA arrays.
-
-        Works for any bond graph topology (linear chains, branched/star/comb
-        polymers, dendrimers, rings, multi-bead CG, or all-atom mixtures)
-        without cloning per-atom Python objects.
-
-        Parameters
-        ----------
-        templates : dict or sequence of dict
-            One template array dictionary (such as from ``Compound.to_arrays()``)
-            or a sequence of template dictionaries.
-        counts : int or sequence of int
-            Number of copies to instantiate for each template.
-        positions : np.ndarray, optional
-            Override ``(N_total, 3)`` positions array (nm). If omitted, template
-            positions are tiled verbatim.
-        box : gmso.Box, optional
-            Simulation box.
-        """
+    ) -> "_SoAStore":
+        """Stamp one or more arbitrary molecule templates into flat columnar arrays."""
         if isinstance(templates, dict):
             template_list = [templates]
             count_list = [int(counts)]
@@ -885,7 +865,6 @@ class SoATopology:
                 "must have the same length"
             )
 
-        # Build unified name table across all templates.
         name_table: list[str] = []
         name_to_id: dict[str, int] = {}
         remapped_name_ids: list[np.ndarray] = []
@@ -899,15 +878,16 @@ class SoATopology:
                     name_to_id[nm] = nid
                     name_table.append(nm)
                 t_remap[i] = nid
-            remapped_name_ids.append(t_remap[np.asarray(tmpl["name_ids"], dtype=np.int32)])
+            remapped_name_ids.append(
+                t_remap[np.asarray(tmpl["name_ids"], dtype=np.int32)]
+            )
 
         total_sites = sum(
             int(len(tmpl["name_ids"])) * c
             for tmpl, c in zip(template_list, count_list)
         )
         total_bonds = sum(
-            int(len(tmpl["bonds"])) * c
-            for tmpl, c in zip(template_list, count_list)
+            int(len(tmpl["bonds"])) * c for tmpl, c in zip(template_list, count_list)
         )
 
         if positions is not None:
@@ -952,9 +932,9 @@ class SoATopology:
             t_bonds = np.asarray(tmpl["bonds"], dtype=np.int32)
             nb_t = int(len(t_bonds))
             if nb_t > 0:
-                offsets = (
-                    site_cursor + np.arange(count, dtype=np.int32) * n_t
-                )[:, None, None]
+                offsets = (site_cursor + np.arange(count, dtype=np.int32) * n_t)[
+                    :, None, None
+                ]
                 stamped = (t_bonds[None, :, :] + offsets).reshape(nb_t * count, 2)
                 bonds_out[bond_cursor : bond_cursor + nb_t * count] = stamped
                 bond_cursor += nb_t * count
@@ -969,171 +949,121 @@ class SoATopology:
             masses=masses_out,
             charges=charges_out,
             atomic_numbers=elements_out,
-            box=box,
-            periodicity=periodicity,
-            name=name,
         )
 
-    @classmethod
-    def from_mbuild(
-        cls,
-        compound: Any,
-        box: Any = None,
-        search_method=element_by_symbol,
-        parse_label: bool = True,
-        infer_elements: bool = False,
-    ) -> "SoATopology":
-        """Extract an mbuild.Compound directly into columnar arrays without Pydantic objects."""
-        import mbuild as mb
-        from gmso.external.convert_mbuild import from_mbuild_box
+    # ------------------------------------------------------------------
+    # Materialization to standard GMSO objects (on structural mutation)
+    # ------------------------------------------------------------------
+    def to_object_collections(self):
+        """Convert columnar arrays into standard GMSO IndexedSets of Atom and Connection objects."""
+        sites_list: list[Atom] = []
+        for idx in range(self.n_sites):
+            z = int(self.atomic_numbers[idx])
+            el = _ELEMENT_BY_Z[z] if (0 < z < len(_ELEMENT_BY_Z)) else None
 
-        if not isinstance(compound, mb.Compound):
-            raise TypeError("Argument compound is not an mbuild.Compound")
-        if compound.parent is not None:
-            raise ValueError("Compound must be a top-level compound with no parent")
+            m_val = float(self.masses[idx])
+            if np.isnan(m_val):
+                mass = el.mass if el is not None else None
+            else:
+                mass = u.unyt_quantity(m_val, self.mass_unit)
 
-        particles = list(compound.particles())
-        n_sites = len(particles)
+            c_val = float(self.charges[idx])
+            charge = (
+                None if np.isnan(c_val) else u.unyt_quantity(c_val, self.charge_unit)
+            )
 
-        positions = np.ascontiguousarray(compound.xyz, dtype=np.float64)
-        masses = np.full(n_sites, np.nan, dtype=np.float32)
-        charges = np.full(n_sites, np.nan, dtype=np.float32)
-        atomic_numbers = np.zeros(n_sites, dtype=np.uint8)
-        name_ids = np.empty(n_sites, dtype=np.uint16)
+            tid = int(self.atom_type_ids[idx])
+            atype = self.atom_type_table[tid] if tid >= 0 else None
 
-        name_table: list[str] = []
-        name_to_id: dict[str, int] = {}
-        elem_cache: dict[str, int] = {}
-        particle_to_idx: dict[Any, int] = {}
+            mid = int(self.molecule_ids[idx])
+            mol = self.molecule_table[mid] if mid >= 0 else None
 
-        for idx, part in enumerate(particles):
-            particle_to_idx[part] = idx
+            rid = int(self.residue_ids[idx])
+            res = self.residue_table[rid] if rid >= 0 else None
 
-            pname = part.name if part.name else "Atom"
-            nid = name_to_id.get(pname)
-            if nid is None:
-                nid = len(name_table)
-                name_table.append(pname)
-                name_to_id[pname] = nid
-            name_ids[idx] = nid
+            atom = Atom.model_construct(
+                name_=self.name_table[int(self.name_ids[idx])],
+                label_="",
+                group_=None,
+                molecule_=mol,
+                residue_=res,
+                position_=self.positions[idx].copy() * self.positions_unit,
+                charge_=charge,
+                mass_=mass,
+                element_=el,
+                atom_type_=atype,
+                restraint_=None,
+            )
+            sites_list.append(atom)
 
-            # Element extraction with symbol caching.
-            p_el = part.element
-            z = 0
-            if p_el is not None:
-                sym = p_el.symbol
-                z = elem_cache.get(sym, -1)
-                if z < 0:
-                    el = search_method(sym)
-                    z = int(el.atomic_number) if el is not None else 0
-                    elem_cache[sym] = z
-            elif infer_elements:
-                z = elem_cache.get(pname, -1)
-                if z < 0:
-                    el = search_method(pname)
-                    z = int(el.atomic_number) if el is not None else 0
-                    elem_cache[pname] = z
-            atomic_numbers[idx] = z
+        sites_set = IndexedSet(sites_list)
+        unique_connections: dict[Any, Any] = {}
 
-            p_mass = part.mass
-            if p_mass:
-                masses[idx] = np.float32(p_mass)
-            elif z > 0:
-                masses[idx] = _ELEMENT_MASS_BY_Z[z]
+        bonds_list: list[Bond] = []
+        for idx in range(self.n_bonds):
+            i, j = int(self.bond_members[idx, 0]), int(self.bond_members[idx, 1])
+            tid = int(self.bond_type_ids[idx])
+            btype = self.bond_type_table[tid] if tid >= 0 else None
+            bond = Bond(
+                connection_members=(sites_list[i], sites_list[j]),
+                bond_type=btype,
+            )
+            unique_connections[bond.equivalent_members()] = bond
+            bonds_list.append(bond)
 
-            p_charge = part.charge
-            if p_charge:
-                charges[idx] = np.float32(p_charge)
+        angles_list: list[Angle] = []
+        for idx in range(self.n_angles):
+            i, j, k = (int(x) for x in self.angle_members[idx])
+            tid = int(self.angle_type_ids[idx])
+            atype = self.angle_type_table[tid] if tid >= 0 else None
+            angle = Angle(
+                connection_members=(sites_list[i], sites_list[j], sites_list[k]),
+                angle_type=atype,
+            )
+            unique_connections[angle.equivalent_members()] = angle
+            angles_list.append(angle)
 
-        # Bonds extracted directly to (Nb, 2) int32.
-        bonds_raw = list(compound.bonds())
-        n_bonds = len(bonds_raw)
-        if n_bonds > 0:
-            bond_members = np.empty((n_bonds, 2), dtype=np.int32)
-            for idx, (b1, b2) in enumerate(bonds_raw):
-                bond_members[idx, 0] = particle_to_idx[b1]
-                bond_members[idx, 1] = particle_to_idx[b2]
-        else:
-            bond_members = np.empty((0, 2), dtype=np.int32)
+        dihedrals_list: list[Dihedral] = []
+        for idx in range(self.n_dihedrals):
+            i, j, k, l_i = (int(x) for x in self.dihedral_members[idx])
+            tid = int(self.dihedral_type_ids[idx])
+            dtype = self.dihedral_type_table[tid] if tid >= 0 else None
+            dihedral = Dihedral(
+                connection_members=(
+                    sites_list[i],
+                    sites_list[j],
+                    sites_list[k],
+                    sites_list[l_i],
+                ),
+                dihedral_type=dtype,
+            )
+            unique_connections[dihedral.equivalent_members()] = dihedral
+            dihedrals_list.append(dihedral)
 
-        # Molecule and residue labels without per-site dicts.
-        molecule_ids = np.full(n_sites, -1, dtype=np.int32)
-        molecule_table: list[Molecule] = []
-        residue_ids = np.full(n_sites, -1, dtype=np.int32)
-        residue_table: list[Residue] = []
+        impropers_list: list[Improper] = []
+        for idx in range(self.n_impropers):
+            i, j, k, l_i = (int(x) for x in self.improper_members[idx])
+            tid = int(self.improper_type_ids[idx])
+            itype = self.improper_type_table[tid] if tid >= 0 else None
+            improper = Improper(
+                connection_members=(
+                    sites_list[i],
+                    sites_list[j],
+                    sites_list[k],
+                    sites_list[l_i],
+                ),
+                improper_type=itype,
+            )
+            unique_connections[improper.equivalent_members()] = improper
+            impropers_list.append(improper)
 
-        if parse_label and n_sites > 0:
-            bond_graph = compound.bond_graph
-            bond_adj = bond_graph.adj
-            mol_name_counts: dict[str, int] = {}
-            res_tracker: dict[str, dict[Any, int]] = {}
-
-            for comp in bond_graph.connected_components():
-                if len(comp) == 1:
-                    mol_tag = comp[0]
-                else:
-                    # Find lowest common ancestor across particles in the component.
-                    ancestors = list(comp[0].ancestors())
-                    anc_set = set(ancestors)
-                    for part in comp[1:]:
-                        part_anc = set(part.ancestors())
-                        anc_set.intersection_update(part_anc)
-                        if len(anc_set) == 1:
-                            break
-                    mol_tag = next(a for a in ancestors if a in anc_set)
-
-                mname = mol_tag.name
-                mnum = mol_name_counts.get(mname, -1) + 1
-                mol_name_counts[mname] = mnum
-                mol_id = len(molecule_table)
-                molecule_table.append(Molecule(name=mname, number=mnum))
-
-                for part in comp:
-                    p_idx = particle_to_idx[part]
-                    molecule_ids[p_idx] = mol_id
-
-                    res_tag = (
-                        part.parent
-                        if (part.parent is not None and bond_adj[part])
-                        else part
-                    )
-                    rname = res_tag.name
-                    r_by_tag = res_tracker.get(rname)
-                    if r_by_tag is None:
-                        rid = len(residue_table)
-                        residue_table.append(Residue(name=rname, number=0))
-                        res_tracker[rname] = {res_tag: rid}
-                    else:
-                        rid = r_by_tag.get(res_tag)
-                        if rid is None:
-                            rid = len(residue_table)
-                            residue_table.append(
-                                Residue(name=rname, number=len(r_by_tag))
-                            )
-                            r_by_tag[res_tag] = rid
-                    residue_ids[p_idx] = rid
-
-        if box is not None:
-            gmso_box = from_mbuild_box(box)
-        elif compound.box is not None:
-            gmso_box = from_mbuild_box(compound.box)
-        else:
-            gmso_box = from_mbuild_box(compound.get_boundingbox())
-
-        return cls.from_arrays(
-            positions=positions,
-            bond_members=bond_members,
-            name_ids=name_ids,
-            name_table=name_table,
-            masses=masses,
-            charges=charges,
-            atomic_numbers=atomic_numbers,
-            molecule_ids=molecule_ids,
-            molecule_table=molecule_table,
-            residue_ids=residue_ids,
-            residue_table=residue_table,
-            box=gmso_box,
-            periodicity=compound.periodicity,
+        return (
+            sites_set,
+            IndexedSet(bonds_list),
+            IndexedSet(angles_list),
+            IndexedSet(dihedrals_list),
+            IndexedSet(impropers_list),
+            unique_connections,
         )
 
     # ------------------------------------------------------------------
@@ -1193,7 +1123,7 @@ class SoATopology:
 
         self.improper_members = impropers
         self.improper_type_ids = np.full(ni, -1, dtype=np.int32)
-        return self
+        return None
 
     def _identify_connections_py(
         self,
@@ -1204,9 +1134,9 @@ class SoATopology:
             if u_i != v_i:
                 adj[u_i].append(v_i)
                 adj[v_i].append(u_i)
-        for nbrs in adj:
+        for idx, nbrs in enumerate(adj):
             if len(nbrs) > 1:
-                nbrs.sort()
+                adj[idx] = sorted(set(nbrs))
 
         angles: list[tuple[int, int, int]] = []
         dihedrals: list[tuple[int, int, int, int]] = []
@@ -1267,11 +1197,12 @@ class SoATopology:
 
     def generate_pairs_lists(
         self,
+        scaling_factors: np.ndarray,
         refer_from_scaling_factor: bool = False,
-        return_indices: bool = True,
+        return_indices: bool = False,
     ) -> dict[str, Any]:
-        """Generate 1-2, 1-3, and 1-4 pair arrays directly from integer topology arrays."""
-        nb_scalings, coul_scalings = self.scaling_factors
+        """Generate 1-2, 1-3, and 1-4 pair lists directly from integer arrays."""
+        nb_scalings, coul_scalings = scaling_factors
         if refer_from_scaling_factor:
             want_12 = int(bool(nb_scalings[0] or coul_scalings[0]))
             want_13 = int(bool(nb_scalings[1] or coul_scalings[1]))
@@ -1397,9 +1328,7 @@ class SoATopology:
             unique_sorted = sorted(set(raw_labels), key=_natural_sort_key)
 
         label_to_rank = {lbl: idx for idx, lbl in enumerate(unique_sorted)}
-        remap = np.array(
-            [label_to_rank[lbl] for lbl in raw_labels], dtype=np.int32
-        )
+        remap = np.array([label_to_rank[lbl] for lbl in raw_labels], dtype=np.int32)
         site_key_ids = np.ascontiguousarray(remap[src_ids], dtype=np.int32)
         return site_key_ids, unique_sorted
 
@@ -1434,8 +1363,10 @@ class SoATopology:
         unique_keys = np.empty((nu,), dtype=np.uint64)
         lib.unpack_type_table_and_free(handle, _ptr_u64(unique_keys))
 
-        return out_groups, out_typeids, self._format_packed_types(
-            unique_keys, width, key_labels
+        return (
+            out_groups,
+            out_typeids,
+            self._format_packed_types(unique_keys, width, key_labels),
         )
 
     def _orient_and_type_py(
@@ -1450,12 +1381,12 @@ class SoATopology:
         out_groups = np.array(members, dtype=np.int32, copy=True)
         keys = site_key_ids[out_groups].astype(np.uint64)
 
-        if kind_code == 0:  # Bond or pair: flip if k0 > k1
+        if kind_code == 0:
             flip = keys[:, 0] > keys[:, 1]
             out_groups[flip] = out_groups[flip, ::-1]
             keys[flip] = keys[flip, ::-1]
             packed = (keys[:, 0] << np.uint64(16)) | keys[:, 1]
-        elif kind_code == 1:  # Angle: flip if k0 > k2
+        elif kind_code == 1:
             flip = keys[:, 0] > keys[:, 2]
             out_groups[flip] = out_groups[flip, ::-1]
             keys[flip] = keys[flip, ::-1]
@@ -1464,10 +1395,10 @@ class SoATopology:
                 | (keys[:, 1] << np.uint64(16))
                 | keys[:, 2]
             )
-        elif kind_code == 2:  # Dihedral: flip if (k0, k1) > (k3, k2)
-            fwd = (keys[:, 0] << np.uint64(16)) | keys[:, 1]
-            rev = (keys[:, 3] << np.uint64(16)) | keys[:, 2]
-            flip = fwd > rev
+        elif kind_code == 2:
+            flip = (keys[:, 1] > keys[:, 2]) | (
+                (keys[:, 1] == keys[:, 2]) & (keys[:, 0] > keys[:, 3])
+            )
             out_groups[flip] = out_groups[flip, ::-1]
             keys[flip] = keys[flip, ::-1]
             packed = (
@@ -1476,7 +1407,7 @@ class SoATopology:
                 | (keys[:, 2] << np.uint64(16))
                 | keys[:, 3]
             )
-        else:  # Improper: sort outer 3 neighbors by key
+        else:
             outer_k = keys[:, 1:4]
             order = np.argsort(outer_k, axis=1, kind="stable")
             rows = np.arange(n_conn)[:, None]
@@ -1491,8 +1422,10 @@ class SoATopology:
 
         unique_keys, inverse = np.unique(packed, return_inverse=True)
         out_typeids = np.ascontiguousarray(inverse, dtype=np.int32)
-        return out_groups, out_typeids, self._format_packed_types(
-            unique_keys, width, key_labels
+        return (
+            out_groups,
+            out_typeids,
+            self._format_packed_types(unique_keys, width, key_labels),
         )
 
     @staticmethod
@@ -1528,61 +1461,68 @@ class SoATopology:
                 )
         return type_names
 
+    @staticmethod
+    def _normalize_base_units(
+        base_units: dict[str, Any] | str | None,
+    ) -> dict[str, Any]:
+        if isinstance(base_units, str):
+            if base_units == "MD":
+                return dict(_MD_UNITS)
+            if base_units == "AKMA":
+                return dict(_AKMA_UNITS)
+            raise KeyError(f"Unknown base_units preset: {base_units!r}")
+        merged = dict(_MD_UNITS)
+        if base_units:
+            for key, val in base_units.items():
+                merged[key] = 1.0 * val if isinstance(val, u.Unit) else val
+        return merged
+
     def to_gsd_snapshot(
         self,
-        base_units: dict[str, Any] | None = None,
+        box: Box | None,
+        scaling_factors: np.ndarray,
+        base_units: dict[str, Any] | str | None = None,
         shift_coords: bool = True,
         parse_special_pairs: bool = True,
-    ) -> tuple[gsd.hoomd.Frame, dict[str, Any]]:
-        """Export this SoATopology directly to a gsd.hoomd.Frame."""
-        default_units = {
-            "length": u.unyt_quantity(1, "nm"),
-            "energy": u.unyt_quantity(1, "kJ/mol"),
-            "mass": u.unyt_quantity(1, "amu"),
-            "angle": u.unyt_quantity(1, "rad"),
-            "dimensionless": u.unyt_quantity(1, "dimensionless"),
-        }
-        if not base_units:
-            base_units = default_units
-        else:
-            merged = dict(default_units)
-            merged.update(base_units)
-            base_units = merged
+    ):
+        """Export columnar arrays directly to a gsd.hoomd.Frame without Pydantic objects."""
+        import gsd.hoomd
 
-        length_unit = base_units["length"]
-        mass_unit = base_units["mass"]
-        energy_unit = base_units["energy"]
+        resolved_units = self._normalize_base_units(base_units)
+        length_unit = resolved_units["length"]
+        mass_unit = resolved_units["mass"]
+        energy_unit = resolved_units["energy"]
 
         snap = gsd.hoomd.Frame()
         snap.configuration.step = 0
         snap.configuration.dimensions = 3
 
-        # Box information.
-        if self.box is not None:
+        if box is not None:
             if np.allclose(
-                self.box.angles.to_value(u.degree), [90.0, 90.0, 90.0], rtol=1e-5, atol=1e-8
+                box.angles.to_value(u.degree), [90.0, 90.0, 90.0], rtol=1e-5, atol=1e-8
             ):
-                lx, ly, lz = self.box.lengths.to_value(length_unit)
+                lx, ly, lz = box.lengths.to_value(length_unit)
                 xy, xz, yz = 0.0, 0.0, 0.0
             else:
-                u_vecs = self.box.get_unit_vectors()
-                lx, ly, lz = self.box.lengths.to_value(length_unit)
+                u_vecs = box.get_unit_vectors()
+                lx, ly, lz = box.lengths.to_value(length_unit)
                 xy = float(u_vecs[1][0])
                 xz = float(u_vecs[2][0])
                 yz = float(u_vecs[2][1])
-        else:
+        elif self.n_sites > 0:
             mins = self.positions.min(axis=0)
             maxs = self.positions.max(axis=0)
             scale = float((1.0 * self.positions_unit).to_value(length_unit))
             lx, ly, lz = (maxs - mins) * scale
             xy, xz, yz = 0.0, 0.0, 0.0
+        else:
+            lx, ly, lz, xy, xz, yz = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
 
         snap.configuration.box = np.array([lx, ly, lz, xy, xz, yz], dtype=np.float64)
 
-        # Particle positions, masses, charges, and types directly from arrays.
         pos_scale = float((1.0 * self.positions_unit).to_value(length_unit))
         xyz = self.positions * pos_scale if pos_scale != 1.0 else self.positions.copy()
-        if shift_coords:
+        if shift_coords and self.n_sites > 0:
             xyz = coord_shift(xyz, u.unyt_array([lx, ly, lz]))
 
         mass_scale = float((1.0 * self.mass_unit).to_value(mass_unit))
@@ -1601,7 +1541,6 @@ class SoATopology:
         charges = np.where(np.isnan(self.charges), 0.0, self.charges).astype(np.float64)
         charges /= charge_factor
 
-        # Particle types: atom_type.name if typed else site.name, sorted lexicographically.
         all_typed = bool(self.n_sites > 0 and np.all(self.atom_type_ids >= 0))
         if all_typed:
             raw_ptypes = [at.name for at in self.atom_type_table]
@@ -1613,7 +1552,11 @@ class SoATopology:
         unique_ptypes = sorted(set(raw_ptypes))
         ptype_to_id = {t: i for i, t in enumerate(unique_ptypes)}
         remap = np.array([ptype_to_id[t] for t in raw_ptypes], dtype=np.int32)
-        typeids = np.ascontiguousarray(remap[src_pids], dtype=np.int32)
+        typeids = (
+            np.ascontiguousarray(remap[src_pids], dtype=np.int32)
+            if self.n_sites > 0
+            else np.empty((0,), dtype=np.int32)
+        )
 
         snap.particles.N = self.n_sites
         snap.particles.types = unique_ptypes
@@ -1625,10 +1568,11 @@ class SoATopology:
             np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64), (self.n_sites, 1)
         )
 
-        # Special pairs (1-2 / 1-3 / 1-4 according to scaling_factors).
         if parse_special_pairs:
             pairs_dict = self.generate_pairs_lists(
-                refer_from_scaling_factor=True, return_indices=True
+                scaling_factors=scaling_factors,
+                refer_from_scaling_factor=True,
+                return_indices=True,
             )
             non_empty = [arr for arr in pairs_dict.values() if arr.shape[0] > 0]
             if non_empty:
@@ -1653,7 +1597,6 @@ class SoATopology:
                 snap.pairs.types = []
                 snap.pairs.typeid = np.empty((0,), dtype=np.int32)
 
-        # Bonds, angles, dihedrals, impropers.
         if (
             self.n_bonds > 0
             or self.n_angles > 0
@@ -1700,4 +1643,4 @@ class SoATopology:
             snap.impropers.typeid = itypeids
             snap.impropers.group = igroups
 
-        return snap, base_units
+        return snap, resolved_units

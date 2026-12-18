@@ -68,6 +68,10 @@ def identify_connections(top: "Topology", index_only: bool = False) -> None:
 
     Everything in between operates on plain Python ints.
     """
+    if getattr(top, "_soa", None) is not None:
+        result = top._soa.identify_connections(index_only=index_only)
+        return result if index_only else top
+
     # Build site -> index map once up front. top._sites is an IndexedSet
     site_index_map = {site: i for i, site in enumerate(top.sites)}
 
@@ -235,7 +239,11 @@ def _enumerate_impropers(adj):
 
 
 def generate_pairs_lists(
-    top, molecule=None, sort_key=None, refer_from_scaling_factor=False
+    top,
+    molecule=None,
+    sort_key=None,
+    refer_from_scaling_factor=False,
+    return_indices=False,
 ):
     """Generate all the pairs lists of the topology or molecular of topology.
 
@@ -262,6 +270,13 @@ def generate_pairs_lists(
     if the refer_from_scaling_factor is True, this method will only generate
     pairs when the corresponding scaling factor is not 0.
     """
+    if getattr(top, "_soa", None) is not None and molecule is None and sort_key is None:
+        return top._soa.generate_pairs_lists(
+            scaling_factors=top._scaling_factors,
+            refer_from_scaling_factor=refer_from_scaling_factor,
+            return_indices=return_indices,
+        )
+
     from gmso.parameterization.molecule_utils import (
         molecule_angles,
         molecule_bonds,
