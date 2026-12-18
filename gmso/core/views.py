@@ -2,7 +2,7 @@ import itertools
 import uuid
 from collections import defaultdict
 
-from gmso.core._soa_store import ConnectionProxy, SiteProxy
+from gmso.core._array_topology import ConnectionProxy, SiteProxy
 from gmso.core.angle import Angle
 from gmso.core.angle_type import AngleType
 from gmso.core.atom import Atom

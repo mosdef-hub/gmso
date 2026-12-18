@@ -12,7 +12,11 @@ from boltons.setutils import IndexedSet
 import gmso
 from gmso.abc.abstract_site import Molecule, Residue, Site
 from gmso.abc.serialization_utils import unyt_to_dict
-from gmso.core._soa_store import ConnectionProxy, SiteProxy, _SoAStore
+from gmso.core._array_topology import (
+    ArrayTopologyStore,
+    ConnectionProxy,
+    SiteProxy,
+)
 from gmso.core.angle import Angle
 from gmso.core.angle_type import AngleType
 from gmso.core.atom import Atom
@@ -264,9 +268,9 @@ class Topology:
         periodicity=None,
         name="Topology",
     ):
-        """Construct a Topology backed by columnar NumPy arrays without per-site objects."""
+        """Construct a Topology backed by flat NumPy arrays without per-site objects."""
         top = cls(name=name, box=box, periodicity=periodicity)
-        top._soa = _SoAStore.from_arrays(
+        top._soa = ArrayTopologyStore.from_arrays(
             positions=positions,
             bond_members=bond_members,
             names=names,
@@ -295,9 +299,9 @@ class Topology:
         periodicity=None,
         name="Topology",
     ):
-        """Stamp one or more arbitrary molecule templates into a columnar Topology."""
+        """Stamp one or more molecule templates into a flat-array Topology."""
         top = cls(name=name, box=box, periodicity=periodicity)
-        top._soa = _SoAStore.from_replicated_arrays(
+        top._soa = ArrayTopologyStore.from_replicated_arrays(
             templates=templates,
             counts=counts,
             positions=positions,
@@ -328,7 +332,7 @@ class Topology:
         )
 
     def _materialize_from_soa(self):
-        """Promote columnar storage to standard IndexedSet collections on mutation."""
+        """Convert flat array storage to standard IndexedSet collections on mutation."""
         if self._soa is None:
             return None
         store = self._soa
@@ -346,13 +350,13 @@ class Topology:
 
     @property
     def nbytes(self):
-        """Return total byte size of the columnar backing arrays."""
+        """Return total byte size of the flat backing arrays."""
         if self._soa is not None:
             return self._soa.nbytes
         return 0
 
     def memory_report(self):
-        """Return a breakdown of columnar storage memory in bytes and bytes per atom."""
+        """Return a breakdown of flat array storage in bytes and bytes per atom."""
         if self._soa is not None:
             return self._soa.memory_report()
         return {
