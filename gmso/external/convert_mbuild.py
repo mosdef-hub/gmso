@@ -4,7 +4,6 @@ import mbuild as mb
 import numpy as np
 import unyt as u
 from boltons.setutils import IndexedSet
-from unyt import Unit
 
 from gmso.abc.abstract_site import Molecule, Residue
 from gmso.core.atom import Atom
@@ -363,9 +362,7 @@ def _parse_molecule_residue(site_map, compound):
             res_obj = res_by_name.get(residue_tag)
             if res_obj is None:
                 residue_number = (
-                    explicit_number
-                    if explicit_number is not None
-                    else len(res_by_name)
+                    explicit_number if explicit_number is not None else len(res_by_name)
                 )
                 res_obj = Residue(
                     name=residue_tag.name,

@@ -32,6 +32,8 @@ from gmso.core.views import AtomTypesView, TopologyPotentialView
 from gmso.exceptions import GMSOError
 from gmso.utils.connectivity import (
     generate_pairs_lists as _generate_pairs_lists,
+)
+from gmso.utils.connectivity import (
     identify_connections as _identify_connections,
 )
 from gmso.utils.conversions import (

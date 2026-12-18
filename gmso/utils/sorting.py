@@ -36,9 +36,7 @@ def _atoi(text):
 @functools.lru_cache(maxsize=4096)
 def _natural_sort_key(text):
     """Return a cached natural sort key tuple for an alphanumeric string."""
-    return tuple(
-        int(a) if a.isdigit() else a for a in _NATURAL_SORT_RE.split(text)
-    )
+    return tuple(int(a) if a.isdigit() else a for a in _NATURAL_SORT_RE.split(text))
 
 
 def natural_sort(text):

@@ -1114,8 +1114,8 @@ class TestHoomd(BaseTest):
 
     @pytest.mark.parametrize("make_rigid", [False, True])
     def test_organize_molecule_info_parity(self, make_rigid):
-        from collections import OrderedDict
         import itertools
+        from collections import OrderedDict
 
         from gmso.abc.abstract_site import Molecule
         from gmso.core.atom import Atom

@@ -1,6 +1,9 @@
 """Internal flat-array backing store for gmso.Topology."""
 
-from gmso.core._array_topology.connections import generate_pairs, identify_connections
+from gmso.core._array_topology.connections import (
+    generate_pairs,
+    identify_connections,
+)
 from gmso.core._array_topology.hoomd import store_to_gsd_snapshot
 from gmso.core._array_topology.proxies import (
     ConnectionProxy,

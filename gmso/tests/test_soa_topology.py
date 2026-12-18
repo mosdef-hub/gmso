@@ -432,7 +432,10 @@ def _build_comb_template(backbone_len: int = 50, side_len: int = 5) -> dict:
 def _build_linear_template(chain_len: int = 100) -> dict:
     """Build a linear CG chain template directly in NumPy arrays."""
     bonds = np.column_stack(
-        [np.arange(chain_len - 1, dtype=np.int32), np.arange(1, chain_len, dtype=np.int32)]
+        [
+            np.arange(chain_len - 1, dtype=np.int32),
+            np.arange(1, chain_len, dtype=np.int32),
+        ]
     )
     name_ids = np.ones(chain_len, dtype=np.uint16)
     name_ids[0] = 0
@@ -513,7 +516,10 @@ def test_5m_bead_limit_and_1m_random_copolymer():
     n_total = n_chains * chain_len
     name_ids = rng.integers(0, 3, size=n_total, dtype=np.uint16)
     base_bonds = np.column_stack(
-        [np.arange(chain_len - 1, dtype=np.int32), np.arange(1, chain_len, dtype=np.int32)]
+        [
+            np.arange(chain_len - 1, dtype=np.int32),
+            np.arange(1, chain_len, dtype=np.int32),
+        ]
     )
     offsets = (np.arange(n_chains, dtype=np.int32) * chain_len)[:, None, None]
     bonds = (base_bonds[None, :, :] + offsets).reshape(-1, 2)

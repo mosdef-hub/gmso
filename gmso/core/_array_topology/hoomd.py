@@ -201,12 +201,8 @@ def _assign_type_ids(
         unique_keys, inverse = np.unique(row_keys, return_inverse=True)
         type_names = _decode_type_names(unique_keys, width, labels)
     else:
-        unique_rows, inverse = np.unique(
-            oriented_ranks, axis=0, return_inverse=True
-        )
-        type_names = [
-            "-".join(labels[int(r)] for r in row) for row in unique_rows
-        ]
+        unique_rows, inverse = np.unique(oriented_ranks, axis=0, return_inverse=True)
+        type_names = ["-".join(labels[int(r)] for r in row) for row in unique_rows]
 
     return np.ascontiguousarray(inverse, dtype=np.int32), type_names
 

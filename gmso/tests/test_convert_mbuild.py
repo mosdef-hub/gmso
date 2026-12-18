@@ -376,10 +376,14 @@ class TestConvertMBuild(BaseTest):
         top = from_mbuild(box)
 
         eth0_sites = [
-            s for s in top.sites if s.molecule.name == "Ethane" and s.molecule.number == 0
+            s
+            for s in top.sites
+            if s.molecule.name == "Ethane" and s.molecule.number == 0
         ]
         eth1_sites = [
-            s for s in top.sites if s.molecule.name == "Ethane" and s.molecule.number == 1
+            s
+            for s in top.sites
+            if s.molecule.name == "Ethane" and s.molecule.number == 1
         ]
         ar_sites = [s for s in top.sites if s.molecule.name == "Ar"]
 

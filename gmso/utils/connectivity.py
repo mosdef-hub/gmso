@@ -314,7 +314,7 @@ def generate_pairs_lists(
                 pairs12.append([v, u])
 
     if "pairs13" in pairs_dict or "pairs14" in pairs_dict:
-        adj: dict["Site", set["Site"]] = {}
+        adj: dict[Site, set[Site]] = {}
         for bond in top.bonds:
             u, v = bond.connection_members
             adj_u = adj.get(u)
@@ -373,9 +373,7 @@ def generate_pairs_lists(
                 pairs14.append([pair[0], pair[1]])
 
     for key in pairs_dict:
-        pairs_dict[key].sort(
-            key=lambda pairs: (sort_key(pairs[0]), sort_key(pairs[1]))
-        )
+        pairs_dict[key].sort(key=lambda pairs: (sort_key(pairs[0]), sort_key(pairs[1])))
 
     return pairs_dict
 

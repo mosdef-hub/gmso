@@ -7,7 +7,8 @@ row ``idx`` of the backing array and applies the store's ``unyt`` unit.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Iterator, Sequence
+from collections.abc import Iterator, Sequence
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import unyt as u
@@ -50,7 +51,7 @@ class SiteProxy:
     into the same row without allocating a full ``Atom`` object.
     """
 
-    __slots__ = ("_store", "_idx")
+    __slots__ = ("_idx", "_store")
 
     def __init__(self, store: ArrayTopologyStore, idx: int):
         self._store = store
@@ -207,7 +208,7 @@ class SiteProxy:
 class ConnectionProxy:
     """Read and write view of one bond, angle, dihedral, or improper row."""
 
-    __slots__ = ("_store", "_kind", "_idx")
+    __slots__ = ("_idx", "_kind", "_store")
 
     def __init__(self, store: ArrayTopologyStore, kind: str, idx: int):
         self._store = store
@@ -346,7 +347,7 @@ class SiteView(Sequence[SiteProxy]):
 class ConnectionView(Sequence[ConnectionProxy]):
     """Lazy sequence view over bonds, angles, dihedrals, or impropers."""
 
-    __slots__ = ("_store", "_kind")
+    __slots__ = ("_kind", "_store")
 
     def __init__(self, store: ArrayTopologyStore, kind: str):
         self._store = store

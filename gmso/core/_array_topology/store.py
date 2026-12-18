@@ -10,14 +10,18 @@ strings and force-field parameter objects.
 
 from __future__ import annotations
 
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 import unyt as u
 from boltons.setutils import IndexedSet
 
 from gmso.abc.abstract_site import Molecule, Residue
-from gmso.core._array_topology.connections import generate_pairs, identify_connections
+from gmso.core._array_topology.connections import (
+    generate_pairs,
+    identify_connections,
+)
 from gmso.core._array_topology.hoomd import store_to_gsd_snapshot
 from gmso.core._array_topology.proxies import (
     ELEMENT_BY_Z,
@@ -46,9 +50,7 @@ def _load_optional_table(
         return np.full(n_sites, -1, dtype=np.int32), [], {}
     arr = np.ascontiguousarray(ids, dtype=np.int32)
     items = list(table) if table is not None else []
-    mapping = {
-        (id(item) if by_identity else item): i for i, item in enumerate(items)
-    }
+    mapping = {(id(item) if by_identity else item): i for i, item in enumerate(items)}
     return arr, items, mapping
 
 
@@ -67,7 +69,7 @@ def _stamp_template_slice(
     bonds_out: np.ndarray,
 ) -> tuple[int, int]:
     """Copy ``count`` instances of one template into preallocated output arrays."""
-    n_t = int(len(remapped_name_ids))
+    n_t = len(remapped_name_ids)
     s0, s1 = site_cursor, site_cursor + n_t * count
 
     if pos_out is not None:
@@ -75,22 +77,14 @@ def _stamp_template_slice(
             np.asarray(tmpl["positions"], dtype=np.float64), (count, 1)
         )
     name_ids_out[s0:s1] = np.tile(remapped_name_ids, count)
-    elements_out[s0:s1] = np.tile(
-        np.asarray(tmpl["elements"], dtype=np.uint8), count
-    )
-    masses_out[s0:s1] = np.tile(
-        np.asarray(tmpl["masses"], dtype=np.float32), count
-    )
-    charges_out[s0:s1] = np.tile(
-        np.asarray(tmpl["charges"], dtype=np.float32), count
-    )
+    elements_out[s0:s1] = np.tile(np.asarray(tmpl["elements"], dtype=np.uint8), count)
+    masses_out[s0:s1] = np.tile(np.asarray(tmpl["masses"], dtype=np.float32), count)
+    charges_out[s0:s1] = np.tile(np.asarray(tmpl["charges"], dtype=np.float32), count)
 
     t_bonds = np.asarray(tmpl["bonds"], dtype=np.int32)
-    nb_t = int(len(t_bonds))
+    nb_t = len(t_bonds)
     if nb_t > 0:
-        offsets = (site_cursor + np.arange(count, dtype=np.int32) * n_t)[
-            :, None, None
-        ]
+        offsets = (site_cursor + np.arange(count, dtype=np.int32) * n_t)[:, None, None]
         stamped = (t_bonds[None, :, :] + offsets).reshape(nb_t * count, 2)
         bonds_out[bond_cursor : bond_cursor + nb_t * count] = stamped
         bond_cursor += nb_t * count
@@ -436,7 +430,9 @@ class ArrayTopologyStore:
     ) -> ArrayTopologyStore:
         """Stamp one or more molecule template dicts into flat NumPy arrays."""
         template_list = [templates] if isinstance(templates, dict) else list(templates)
-        count_list = [int(counts)] if isinstance(templates, dict) else [int(c) for c in counts]
+        count_list = (
+            [int(counts)] if isinstance(templates, dict) else [int(c) for c in counts]
+        )
         if len(template_list) != len(count_list):
             raise ValueError(
                 f"templates ({len(template_list)}) and counts ({len(count_list)}) "
@@ -445,11 +441,10 @@ class ArrayTopologyStore:
 
         name_table, remapped_name_ids = _merge_template_names(template_list)
         total_sites = sum(
-            int(len(tmpl["name_ids"])) * c
-            for tmpl, c in zip(template_list, count_list)
+            len(tmpl["name_ids"]) * c for tmpl, c in zip(template_list, count_list)
         )
         total_bonds = sum(
-            int(len(tmpl["bonds"])) * c for tmpl, c in zip(template_list, count_list)
+            len(tmpl["bonds"]) * c for tmpl, c in zip(template_list, count_list)
         )
 
         if positions is not None:
