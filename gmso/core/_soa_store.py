@@ -2,11 +2,6 @@
 
 from __future__ import annotations
 
-import ctypes
-import os
-import subprocess
-import tempfile
-from pathlib import Path
 from typing import Any, Iterator, Sequence
 
 import numpy as np
@@ -28,11 +23,6 @@ from gmso.core.improper import Improper
 from gmso.utils.geometry import coord_shift
 from gmso.utils.sorting import _natural_sort_key
 
-_LIB_PATH = Path(tempfile.gettempdir()) / "gmso_soa_bin" / "libgmso_soa_kernels.so"
-_CPP_PATH = Path(__file__).resolve().parent / "_soa_kernels.cpp"
-_KERNELS: ctypes.CDLL | None = None
-_KERNELS_TRIED = False
-
 _MD_UNITS = {
     "energy": u.unyt_quantity(1.0, u.kJ / u.mol),
     "length": u.unyt_quantity(1.0, u.nm),
@@ -48,130 +38,6 @@ _AKMA_UNITS = {
     "angle": u.unyt_quantity(1.0, u.rad),
     "dimensionless": u.unyt_quantity(1.0, u.dimensionless),
 }
-
-
-def _load_kernels() -> ctypes.CDLL | None:
-    """Compile (if needed) and load the optional C++ CSR topology kernel library.
-
-    Returns ``None`` when ``GMSO_SOA_PURE_PYTHON=1`` or when a C++ compiler is
-    unavailable. In that case, ``_SoAStore`` uses its pure-Python/NumPy path.
-    """
-    global _KERNELS, _KERNELS_TRIED
-    if os.environ.get("GMSO_SOA_PURE_PYTHON", "").lower() in ("1", "true", "yes"):
-        return None
-    if _KERNELS_TRIED:
-        return _KERNELS
-
-    _KERNELS_TRIED = True
-    try:
-        need_build = not _LIB_PATH.exists()
-        if not need_build and _CPP_PATH.exists():
-            need_build = _CPP_PATH.stat().st_mtime > _LIB_PATH.stat().st_mtime
-
-        if need_build:
-            if not _CPP_PATH.exists():
-                return None
-            _LIB_PATH.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run(
-                [
-                    "g++",
-                    "-O3",
-                    "-march=native",
-                    "-shared",
-                    "-fPIC",
-                    str(_CPP_PATH),
-                    "-o",
-                    str(_LIB_PATH),
-                ],
-                check=True,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-
-        lib = ctypes.CDLL(str(_LIB_PATH))
-    except Exception:
-        _KERNELS = None
-        return None
-
-    i32_p = ctypes.POINTER(ctypes.c_int32)
-    i64_p = ctypes.POINTER(ctypes.c_int64)
-    u64_p = ctypes.POINTER(ctypes.c_uint64)
-
-    lib.build_csr_and_count.argtypes = [
-        ctypes.c_int32,
-        ctypes.c_int32,
-        i32_p,
-        i64_p,
-        i64_p,
-        i64_p,
-    ]
-    lib.build_csr_and_count.restype = ctypes.c_void_p
-
-    lib.fill_connections_and_free.argtypes = [
-        ctypes.c_void_p,
-        i32_p,
-        i32_p,
-        i32_p,
-        ctypes.c_int64,
-    ]
-    lib.fill_connections_and_free.restype = None
-
-    lib.compute_pairs_csr.argtypes = [
-        ctypes.c_int32,
-        ctypes.c_int32,
-        i32_p,
-        ctypes.c_int64,
-        i32_p,
-        ctypes.c_int64,
-        i32_p,
-        ctypes.c_int32,
-        ctypes.c_int32,
-        ctypes.c_int32,
-        i64_p,
-        i64_p,
-        i64_p,
-    ]
-    lib.compute_pairs_csr.restype = ctypes.c_void_p
-
-    lib.unpack_pairs_and_free.argtypes = [
-        ctypes.c_void_p,
-        i32_p,
-        i32_p,
-        i32_p,
-    ]
-    lib.unpack_pairs_and_free.restype = None
-
-    lib.orient_and_type_connections.argtypes = [
-        ctypes.c_int32,
-        ctypes.c_int64,
-        i32_p,
-        i32_p,
-        i32_p,
-        i32_p,
-        i64_p,
-    ]
-    lib.orient_and_type_connections.restype = ctypes.c_void_p
-
-    lib.unpack_type_table_and_free.argtypes = [
-        ctypes.c_void_p,
-        u64_p,
-    ]
-    lib.unpack_type_table_and_free.restype = None
-
-    _KERNELS = lib
-    return lib
-
-
-def _ptr_i32(arr: np.ndarray | None):
-    if arr is None or arr.size == 0:
-        return ctypes.POINTER(ctypes.c_int32)()
-    return arr.ctypes.data_as(ctypes.POINTER(ctypes.c_int32))
-
-
-def _ptr_u64(arr: np.ndarray | None):
-    if arr is None or arr.size == 0:
-        return ctypes.POINTER(ctypes.c_uint64)()
-    return arr.ctypes.data_as(ctypes.POINTER(ctypes.c_uint64))
 
 
 # Pre-cache element lookups by atomic number (0 = unset).
@@ -1071,38 +937,7 @@ class _SoAStore:
     # ------------------------------------------------------------------
     def identify_connections(self, index_only: bool = False):
         """Enumerate all angles, dihedrals, and impropers directly into int32 arrays."""
-        lib = _load_kernels()
-        if lib is None:
-            angles, dihedrals, impropers = self._identify_connections_py()
-        else:
-            n_angles = ctypes.c_int64(0)
-            n_dihedrals = ctypes.c_int64(0)
-            n_impropers = ctypes.c_int64(0)
-
-            handle = lib.build_csr_and_count(
-                ctypes.c_int32(self.n_sites),
-                ctypes.c_int32(self.n_bonds),
-                _ptr_i32(self.bond_members),
-                ctypes.byref(n_angles),
-                ctypes.byref(n_dihedrals),
-                ctypes.byref(n_impropers),
-            )
-
-            na = n_angles.value
-            nd = n_dihedrals.value
-            ni = n_impropers.value
-
-            angles = np.empty((na, 3), dtype=np.int32)
-            dihedrals = np.empty((nd, 4), dtype=np.int32)
-            impropers = np.empty((ni, 4), dtype=np.int32)
-
-            lib.fill_connections_and_free(
-                handle,
-                _ptr_i32(angles),
-                _ptr_i32(dihedrals),
-                _ptr_i32(impropers),
-                ctypes.c_int64(nd),
-            )
+        angles, dihedrals, impropers = self._identify_connections_py()
 
         na = int(angles.shape[0])
         nd = int(dihedrals.shape[0])
@@ -1128,69 +963,122 @@ class _SoAStore:
     def _identify_connections_py(
         self,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Pure-Python/NumPy fallback for identify_connections."""
-        adj: list[list[int]] = [[] for _ in range(self.n_sites)]
-        for u_i, v_i in self.bond_members.tolist():
-            if u_i != v_i:
-                adj[u_i].append(v_i)
-                adj[v_i].append(u_i)
-        for idx, nbrs in enumerate(adj):
-            if len(nbrs) > 1:
-                adj[idx] = sorted(set(nbrs))
+        """Vectorized pure-Python/NumPy/SciPy connection enumeration."""
+        from scipy.sparse import coo_matrix
 
-        angles: list[tuple[int, int, int]] = []
-        dihedrals: list[tuple[int, int, int, int]] = []
-        impropers: list[tuple[int, int, int, int]] = []
+        n_sites = self.n_sites
+        bm = self.bond_members
+        if n_sites == 0 or bm.shape[0] == 0:
+            return (
+                np.empty((0, 3), dtype=np.int32),
+                np.empty((0, 4), dtype=np.int32),
+                np.empty((0, 4), dtype=np.int32),
+            )
 
-        for j in range(self.n_sites):
-            nbrs = adj[j]
-            deg = len(nbrs)
-            if deg >= 2:
-                for a_idx in range(deg):
-                    i = nbrs[a_idx]
-                    for b_idx in range(a_idx + 1, deg):
-                        k = nbrs[b_idx]
-                        angles.append((i, j, k))
-            if deg >= 3:
-                for a_idx in range(deg):
-                    n1 = nbrs[a_idx]
-                    for b_idx in range(a_idx + 1, deg):
-                        n2 = nbrs[b_idx]
-                        for c_idx in range(b_idx + 1, deg):
-                            n3 = nbrs[c_idx]
-                            impropers.append((j, n1, n2, n3))
+        valid = bm[:, 0] != bm[:, 1]
+        u_arr = bm[valid, 0]
+        v_arr = bm[valid, 1]
+        if u_arr.size == 0:
+            return (
+                np.empty((0, 3), dtype=np.int32),
+                np.empty((0, 4), dtype=np.int32),
+                np.empty((0, 4), dtype=np.int32),
+            )
 
-        for j in range(self.n_sites):
-            nbrs_j = adj[j]
-            if len(nbrs_j) < 2:
+        rows = np.concatenate([u_arr, v_arr])
+        cols = np.concatenate([v_arr, u_arr])
+        adj = coo_matrix(
+            (np.ones(rows.shape[0], dtype=np.int8), (rows, cols)),
+            shape=(n_sites, n_sites),
+        ).tocsr()
+        adj.sum_duplicates()
+        adj.sort_indices()
+
+        indptr = adj.indptr
+        indices = adj.indices.astype(np.int32, copy=False)
+        deg = np.diff(indptr)
+
+        angle_chunks: list[np.ndarray] = []
+        improper_chunks: list[np.ndarray] = []
+
+        unique_degs = np.unique(deg)
+        for d_val in unique_degs:
+            d = int(d_val)
+            if d < 2:
                 continue
-            for k in nbrs_j:
-                if k <= j:
-                    continue
-                nbrs_k = adj[k]
-                if len(nbrs_k) < 2:
-                    continue
-                for i in nbrs_j:
-                    if i == k:
-                        continue
-                    for l_i in nbrs_k:
-                        if l_i == j or l_i == i:
-                            continue
-                        dihedrals.append((i, j, k, l_i))
+            nodes = np.flatnonzero(deg == d).astype(np.int32)
+            nbrs = indices[indptr[nodes, None] + np.arange(d, dtype=np.int32)]
+            for a_idx in range(d):
+                for b_idx in range(a_idx + 1, d):
+                    angle_chunks.append(
+                        np.column_stack((nbrs[:, a_idx], nodes, nbrs[:, b_idx]))
+                    )
+            if d >= 3:
+                for a_idx in range(d):
+                    for b_idx in range(a_idx + 1, d):
+                        for c_idx in range(b_idx + 1, d):
+                            improper_chunks.append(
+                                np.column_stack(
+                                    (
+                                        nodes,
+                                        nbrs[:, a_idx],
+                                        nbrs[:, b_idx],
+                                        nbrs[:, c_idx],
+                                    )
+                                )
+                            )
+
+        # Unique undirected edges (j < k) with deg[j] >= 2 and deg[k] >= 2.
+        lo = np.minimum(u_arr, v_arr)
+        hi = np.maximum(u_arr, v_arr)
+        keep_edge = (deg[lo] >= 2) & (deg[hi] >= 2)
+        lo = lo[keep_edge]
+        hi = hi[keep_edge]
+        if lo.size > 0:
+            packed_edges = (lo.astype(np.int64) << 32) | hi.astype(np.int64)
+            _, uniq_idx = np.unique(packed_edges, return_index=True)
+            lo = lo[uniq_idx]
+            hi = hi[uniq_idx]
+
+        dihedral_chunks: list[np.ndarray] = []
+        if lo.size > 0:
+            deg_j = deg[lo]
+            deg_k = deg[hi]
+            pair_codes = deg_j.astype(np.int64) * 100000 + deg_k.astype(np.int64)
+            for code in np.unique(pair_codes):
+                mask = pair_codes == code
+                j_e = lo[mask]
+                k_e = hi[mask]
+                dj = int(code // 100000)
+                dk = int(code % 100000)
+                nj = indices[indptr[j_e, None] + np.arange(dj, dtype=np.int32)]
+                nk = indices[indptr[k_e, None] + np.arange(dk, dtype=np.int32)]
+                for a_idx in range(dj):
+                    i_col = nj[:, a_idx]
+                    valid_i = i_col != k_e
+                    for b_idx in range(dk):
+                        l_col = nk[:, b_idx]
+                        ok = valid_i & (l_col != j_e) & (l_col != i_col)
+                        if np.any(ok):
+                            dihedral_chunks.append(
+                                np.column_stack(
+                                    (i_col[ok], j_e[ok], k_e[ok], l_col[ok])
+                                )
+                            )
 
         angles_arr = (
-            np.asarray(angles, dtype=np.int32)
-            if angles
+            np.ascontiguousarray(np.vstack(angle_chunks), dtype=np.int32)
+            if angle_chunks
             else np.empty((0, 3), dtype=np.int32)
         )
         dihedrals_arr = (
-            np.asarray(dihedrals, dtype=np.int32)
-            if dihedrals
+            np.ascontiguousarray(np.vstack(dihedral_chunks), dtype=np.int32)
+            if dihedral_chunks
             else np.empty((0, 4), dtype=np.int32)
         )
         impropers_arr = (
-            np.asarray(impropers, dtype=np.int32)
-            if impropers
+            np.ascontiguousarray(np.vstack(improper_chunks), dtype=np.int32)
+            if improper_chunks
             else np.empty((0, 4), dtype=np.int32)
         )
         return angles_arr, dihedrals_arr, impropers_arr
@@ -1212,40 +1100,7 @@ class _SoAStore:
             want_13 = 1
             want_14 = 1
 
-        lib = _load_kernels()
-        if lib is None:
-            p12, p13, p14 = self._generate_pairs_py(want_12, want_13, want_14)
-        else:
-            n12 = ctypes.c_int64(0)
-            n13 = ctypes.c_int64(0)
-            n14 = ctypes.c_int64(0)
-
-            handle = lib.compute_pairs_csr(
-                ctypes.c_int32(self.n_sites),
-                ctypes.c_int32(self.n_bonds),
-                _ptr_i32(self.bond_members),
-                ctypes.c_int64(self.n_angles),
-                _ptr_i32(self.angle_members),
-                ctypes.c_int64(self.n_dihedrals),
-                _ptr_i32(self.dihedral_members),
-                ctypes.c_int32(want_12),
-                ctypes.c_int32(want_13),
-                ctypes.c_int32(want_14),
-                ctypes.byref(n12),
-                ctypes.byref(n13),
-                ctypes.byref(n14),
-            )
-
-            p12 = np.empty((n12.value, 2), dtype=np.int32) if want_12 else None
-            p13 = np.empty((n13.value, 2), dtype=np.int32) if want_13 else None
-            p14 = np.empty((n14.value, 2), dtype=np.int32) if want_14 else None
-
-            lib.unpack_pairs_and_free(
-                handle,
-                _ptr_i32(p12),
-                _ptr_i32(p13),
-                _ptr_i32(p14),
-            )
+        p12, p13, p14 = self._generate_pairs_py(want_12, want_13, want_14)
 
         result: dict[str, Any] = {}
         for key, arr in (("pairs12", p12), ("pairs13", p13), ("pairs14", p14)):
@@ -1339,34 +1194,8 @@ class _SoAStore:
         site_key_ids: np.ndarray,
         key_labels: list[str],
     ) -> tuple[np.ndarray, np.ndarray, list[str]]:
-        lib = _load_kernels()
-        n_conn, width = members.shape
-        if lib is None:
-            return self._orient_and_type_py(
-                kind_code, members, site_key_ids, key_labels
-            )
-        out_groups = np.empty((n_conn, width), dtype=np.int32)
-        out_typeids = np.empty((n_conn,), dtype=np.int32)
-        n_unique = ctypes.c_int64(0)
-
-        handle = lib.orient_and_type_connections(
-            ctypes.c_int32(kind_code),
-            ctypes.c_int64(n_conn),
-            _ptr_i32(members),
-            _ptr_i32(site_key_ids),
-            _ptr_i32(out_groups),
-            _ptr_i32(out_typeids),
-            ctypes.byref(n_unique),
-        )
-
-        nu = n_unique.value
-        unique_keys = np.empty((nu,), dtype=np.uint64)
-        lib.unpack_type_table_and_free(handle, _ptr_u64(unique_keys))
-
-        return (
-            out_groups,
-            out_typeids,
-            self._format_packed_types(unique_keys, width, key_labels),
+        return self._orient_and_type_py(
+            kind_code, members, site_key_ids, key_labels
         )
 
     def _orient_and_type_py(

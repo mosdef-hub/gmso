@@ -223,7 +223,6 @@ def test_no_standalone_soa_topology_class():
     assert not hasattr(gmso, "SoATopology")
 
 
-@pytest.mark.parametrize("pure_python", [False, True], ids=["cpp", "pure_py"])
 @pytest.mark.parametrize(
     "builder",
     [
@@ -243,13 +242,8 @@ def test_no_standalone_soa_topology_class():
         "multi_component_mixture",
     ],
 )
-def test_inplace_topology_parity_arbitrary_graphs(monkeypatch, pure_python, builder):
+def test_inplace_topology_parity_arbitrary_graphs(builder):
     """Topology.from_arrays matches Topology.from_mbuild on all topology classes."""
-    if pure_python:
-        monkeypatch.setenv("GMSO_SOA_PURE_PYTHON", "1")
-    else:
-        monkeypatch.delenv("GMSO_SOA_PURE_PYTHON", raising=False)
-
     comp = builder()
     ref_top = gmso.Topology.from_mbuild(comp)
     for site in ref_top.sites:
@@ -297,14 +291,8 @@ def test_inplace_topology_parity_arbitrary_graphs(monkeypatch, pure_python, buil
     _assert_snapshot_parity(ref_snap, soa_snap, check_pairs=True)
 
 
-@pytest.mark.parametrize("pure_python", [False, True], ids=["cpp", "pure_py"])
-def test_from_replicated_arrays_mixed_topologies(monkeypatch, pure_python):
+def test_from_replicated_arrays_mixed_topologies():
     """Topology.from_replicated_arrays stamps mixed dendrimer + comb + ring templates."""
-    if pure_python:
-        monkeypatch.setenv("GMSO_SOA_PURE_PYTHON", "1")
-    else:
-        monkeypatch.delenv("GMSO_SOA_PURE_PYTHON", raising=False)
-
     dend = _make_cg_dendrimer(generations=2)
     comb = _make_branched_comb()
     ring = _make_cyclic_ring(5)
@@ -460,10 +448,8 @@ def _build_linear_template(chain_len: int = 100) -> dict:
     }
 
 
-def test_5m_bead_limit_and_1m_random_copolymer(monkeypatch):
+def test_5m_bead_limit_and_1m_random_copolymer():
     """Verify 5M-bead linear/comb/G8-dendrimer and 1M random-copolymer scaling."""
-    monkeypatch.delenv("GMSO_SOA_PURE_PYTHON", raising=False)
-
     # 1) 5M linear CG (50,000 chains x 100 beads)
     t0 = time.perf_counter()
     lin_tmpl = _build_linear_template(100)
