@@ -12,6 +12,11 @@ from boltons.setutils import IndexedSet
 import gmso
 from gmso.abc.abstract_site import Molecule, Residue, Site
 from gmso.abc.serialization_utils import unyt_to_dict
+from gmso.core._array_topology import (
+    ArrayTopologyStore,
+    ConnectionProxy,
+    SiteProxy,
+)
 from gmso.core.angle import Angle
 from gmso.core.angle_type import AngleType
 from gmso.core.atom import Atom
@@ -25,6 +30,9 @@ from gmso.core.improper_type import ImproperType
 from gmso.core.pairpotential_type import PairPotentialType
 from gmso.core.views import AtomTypesView, TopologyPotentialView
 from gmso.exceptions import GMSOError
+from gmso.utils.connectivity import (
+    generate_pairs_lists as _generate_pairs_lists,
+)
 from gmso.utils.connectivity import (
     identify_connections as _identify_connections,
 )
@@ -145,9 +153,11 @@ class Topology:
         A collection of all the expression for the PairPotentialTypes in the topology
     """
 
-    def __init__(self, name="Topology", box=None):
+    def __init__(self, name="Topology", box=None, periodicity=None):
         self.name = name
         self._box = box
+        self.periodicity = periodicity
+        self._soa = None
         self._sites = IndexedSet()
         self._virtual_sites = IndexedSet()
         self._typed = False
@@ -238,17 +248,211 @@ class Topology:
     def molecule_scaling_factors(self):
         return {k: v.copy() for k, v in self._molecule_scaling_factors.items()}
 
+    @classmethod
+    def from_arrays(
+        cls,
+        positions,
+        bond_members=None,
+        *,
+        names=None,
+        name_ids=None,
+        name_table=None,
+        masses=None,
+        charges=None,
+        atomic_numbers=None,
+        atom_type_ids=None,
+        atom_type_table=None,
+        molecule_ids=None,
+        molecule_table=None,
+        residue_ids=None,
+        residue_table=None,
+        box=None,
+        periodicity=None,
+        name="Topology",
+    ):
+        """Construct a Topology backed by flat NumPy arrays without per-site objects."""
+        top = cls(name=name, box=box, periodicity=periodicity)
+        top._soa = ArrayTopologyStore.from_arrays(
+            positions=positions,
+            bond_members=bond_members,
+            names=names,
+            name_ids=name_ids,
+            name_table=name_table,
+            masses=masses,
+            charges=charges,
+            atomic_numbers=atomic_numbers,
+            atom_type_ids=atom_type_ids,
+            atom_type_table=atom_type_table,
+            molecule_ids=molecule_ids,
+            molecule_table=molecule_table,
+            residue_ids=residue_ids,
+            residue_table=residue_table,
+        )
+        return top
+
+    @classmethod
+    def from_replicated_arrays(
+        cls,
+        templates,
+        counts,
+        *,
+        positions=None,
+        box=None,
+        periodicity=None,
+        name="Topology",
+    ):
+        """Stamp one or more molecule templates into a flat-array Topology."""
+        top = cls(name=name, box=box, periodicity=periodicity)
+        top._soa = ArrayTopologyStore.from_replicated_arrays(
+            templates=templates,
+            counts=counts,
+            positions=positions,
+        )
+        return top
+
+    @classmethod
+    def from_mbuild(
+        cls,
+        compound,
+        box=None,
+        search_method=None,
+        parse_label=True,
+        custom_groups=None,
+        infer_elements=False,
+    ):
+        """Convert an mbuild.Compound into a gmso.Topology."""
+        from gmso.core.element import element_by_symbol
+        from gmso.external.convert_mbuild import from_mbuild as _from_mbuild
+
+        return _from_mbuild(
+            compound,
+            box=box,
+            search_method=search_method or element_by_symbol,
+            parse_label=parse_label,
+            custom_groups=custom_groups,
+            infer_elements=infer_elements,
+        )
+
+    def _materialize_from_soa(self):
+        """Convert flat array storage to standard IndexedSet collections on mutation."""
+        if self._soa is None:
+            return None
+        store = self._soa
+        (
+            self._sites,
+            self._bonds,
+            self._angles,
+            self._dihedrals,
+            self._impropers,
+            self._unique_connections,
+        ) = store.to_object_collections()
+        self._soa = None
+        self.is_updated = False
+        return store
+
+    @property
+    def nbytes(self):
+        """Return total byte size of the flat backing arrays."""
+        if self._soa is not None:
+            return self._soa.nbytes
+        return 0
+
+    def memory_report(self):
+        """Return a breakdown of flat array storage in bytes and bytes per atom."""
+        if self._soa is not None:
+            return self._soa.memory_report()
+        return {
+            "site_bytes": 0.0,
+            "connection_bytes": 0.0,
+            "total_bytes": 0.0,
+            "site_bytes_per_atom": 0.0,
+            "connection_bytes_per_atom": 0.0,
+            "total_bytes_per_atom": 0.0,
+        }
+
     @property
     def positions(self):
         """Return the positions of the sites in the topology."""
+        if self._soa is not None:
+            return self._soa.positions * self._soa.positions_unit
         xyz = np.empty(shape=(self.n_sites, 3)) * u.nm
         for i, site in enumerate(self._sites):
             xyz[i, :] = site.position
         return xyz
 
     @property
+    def masses(self):
+        """Return site masses in amu as a float32 NumPy array."""
+        if self._soa is not None:
+            return self._soa.masses
+        return np.array(
+            [
+                site.mass.to_value(u.amu) if site.mass is not None else np.nan
+                for site in self._sites
+            ],
+            dtype=np.float32,
+        )
+
+    @masses.setter
+    def masses(self, values):
+        """Set site masses from a 1D array of floats (amu) or unyt_array."""
+        arr = (
+            values.to_value(u.amu)
+            if isinstance(values, u.unyt_array)
+            else np.asarray(values, dtype=np.float32)
+        )
+        arr = np.ascontiguousarray(arr, dtype=np.float32)
+        if arr.shape != (self.n_sites,):
+            raise ValueError(
+                f"masses must have shape ({self.n_sites},), got {arr.shape}"
+            )
+        if self._soa is not None:
+            self._soa.masses = arr
+        else:
+            for site, val in zip(self._sites, arr):
+                site.mass = None if np.isnan(val) else float(val) * u.amu
+
+    @property
+    def charges(self):
+        """Return site charges in elementary_charge as a float32 NumPy array."""
+        if self._soa is not None:
+            return self._soa.charges
+        return np.array(
+            [
+                site.charge.to_value(u.elementary_charge)
+                if site.charge is not None
+                else np.nan
+                for site in self._sites
+            ],
+            dtype=np.float32,
+        )
+
+    @charges.setter
+    def charges(self, values):
+        """Set site charges from a 1D array of floats (elementary_charge) or unyt_array."""
+        arr = (
+            values.to_value(u.elementary_charge)
+            if isinstance(values, u.unyt_array)
+            else np.asarray(values, dtype=np.float32)
+        )
+        arr = np.ascontiguousarray(arr, dtype=np.float32)
+        if arr.shape != (self.n_sites,):
+            raise ValueError(
+                f"charges must have shape ({self.n_sites},), got {arr.shape}"
+            )
+        if self._soa is not None:
+            self._soa.charges = arr
+        else:
+            for site, val in zip(self._sites, arr):
+                site.charge = (
+                    None if np.isnan(val) else float(val) * u.elementary_charge
+                )
+
+    @property
     def n_sites(self):
         """Return the number of sites in the topology."""
+        if self._soa is not None:
+            return self._soa.n_sites
         return len(self._sites)
 
     @property
@@ -264,36 +468,67 @@ class Topology:
     @property
     def n_connections(self):
         """Return the number of connections in the topology."""
-        return len(self.connections)
+        if self._soa is not None:
+            return (
+                self._soa.n_bonds
+                + self._soa.n_angles
+                + self._soa.n_dihedrals
+                + self._soa.n_impropers
+            )
+        return (
+            len(self._bonds)
+            + len(self._angles)
+            + len(self._dihedrals)
+            + len(self._impropers)
+        )
 
     @property
     def n_bonds(self):
         """Return the number of bonds in the topology."""
+        if self._soa is not None:
+            return self._soa.n_bonds
         return len(self._bonds)
 
     @property
     def n_angles(self):
         """Return the amount of angles in the topology."""
+        if self._soa is not None:
+            return self._soa.n_angles
         return len(self._angles)
 
     @property
     def n_dihedrals(self):
         """Return the amount of dihedrals in the topology."""
+        if self._soa is not None:
+            return self._soa.n_dihedrals
         return len(self._dihedrals)
 
     @property
     def n_impropers(self):
         """Return the number of impropers in the topology."""
+        if self._soa is not None:
+            return self._soa.n_impropers
         return len(self._impropers)
 
     @property
     def sites(self):
         """Return all sites in the topology."""
+        if self._soa is not None:
+            return self._soa.sites_view
         return self._sites
 
     @property
     def total_charge(self):
         """Adds all the charges in the topologies"""
+        if self._soa is not None:
+            charges = self._soa.charges
+            valid = ~np.isnan(charges)
+            if not np.any(valid):
+                return 0.0
+            return u.unyt_quantity(
+                float(np.sum(charges[valid], dtype=np.float64)),
+                self._soa.charge_unit,
+            )
         # Sum of charges
         total_charge = sum(
             site.charge if site.charge is not None else 0.0 for site in self.sites
@@ -303,6 +538,10 @@ class Topology:
     @property
     def connections(self):
         """Return all connections in topology."""
+        if self._soa is not None:
+            return IndexedSet(
+                [*self.bonds, *self.angles, *self.dihedrals, *self.impropers]
+            )
         return IndexedSet(
             [*self._bonds, *self._angles, *self._dihedrals, *self._impropers]
         )
@@ -310,21 +549,29 @@ class Topology:
     @property
     def bonds(self):
         """Return all bonds in the topology."""
+        if self._soa is not None:
+            return self._soa.bonds_view
         return self._bonds
 
     @property
     def angles(self):
         """Return all angles in the topology."""
+        if self._soa is not None:
+            return self._soa.angles_view
         return self._angles
 
     @property
     def dihedrals(self):
         """Return all dihedrals in the topology."""
+        if self._soa is not None:
+            return self._soa.dihedrals_view
         return self._dihedrals
 
     @property
     def impropers(self):
         """Return all impropers in the topology."""
+        if self._soa is not None:
+            return self._soa.impropers_view
         return self._impropers
 
     def unique_site_labels(self, label_type="molecule", name_only=False):
@@ -453,7 +700,7 @@ class Topology:
             An iterator of the bond_types in the system filtered according to the
             filter function supplied.
         """
-        return TopologyPotentialView(self._bonds)
+        return TopologyPotentialView(self.bonds)
 
     @property
     def angle_types(self):
@@ -503,7 +750,7 @@ class Topology:
             An iterator of the angle_types in the system filtered according to the
             filter function supplied.
         """
-        return TopologyPotentialView(self._angles)
+        return TopologyPotentialView(self.angles)
 
     @property
     def dihedral_types(self):
@@ -556,7 +803,7 @@ class Topology:
             An iterator of the dihedral_types in the system filtered according to the
             filter function supplied.
         """
-        return TopologyPotentialView(self._dihedrals)
+        return TopologyPotentialView(self.dihedrals)
 
     @property
     def improper_types(self):
@@ -609,7 +856,7 @@ class Topology:
             An iterator of the dihedral_types in the system filtered according to the
             filter function supplied.
         """
-        return TopologyPotentialView(self._impropers)
+        return TopologyPotentialView(self.impropers)
 
     @property
     def pairpotential_types(self):
@@ -696,6 +943,10 @@ class Topology:
         gmso.core.topology.Topology.iter_connections_by_site
             The method that shows all connections belonging to a specific site
         """
+        if self._soa is not None:
+            store = self._materialize_from_soa()
+            if isinstance(site, SiteProxy) and site._store is store:
+                site = self._sites[site._idx]
         if site not in self._sites:
             raise ValueError(f"Site {site} is not currently part of this topology.")
         site_connections = [conn for conn in self.iter_connections_by_site(site)]
@@ -716,18 +967,33 @@ class Topology:
         The sites that belong to this connection are
         not removed from the topology.
         """
-        if connection not in self.connections:
+        if self._soa is not None:
+            store = self._materialize_from_soa()
+            if isinstance(connection, ConnectionProxy) and connection._store is store:
+                target_map = {
+                    "bond": self._bonds,
+                    "angle": self._angles,
+                    "dihedral": self._dihedrals,
+                    "improper": self._impropers,
+                }
+                connection = target_map[connection._kind][connection._idx]
+        if isinstance(connection, gmso.core.bond.Bond):
+            target = self._bonds
+        elif isinstance(connection, gmso.core.angle.Angle):
+            target = self._angles
+        elif isinstance(connection, gmso.core.dihedral.Dihedral):
+            target = self._dihedrals
+        elif isinstance(connection, gmso.core.improper.Improper):
+            target = self._impropers
+        else:
             raise ValueError(
                 f"Connection {connection} is not currently part of this topology."
             )
-        if isinstance(connection, gmso.core.bond.Bond):
-            self._bonds.remove(connection)
-        elif isinstance(connection, gmso.core.angle.Angle):
-            self._angles.remove(connection)
-        elif isinstance(connection, gmso.core.dihedral.Dihedral):
-            self._dihedrals.remove(connection)
-        elif isinstance(connection, gmso.core.improper.Improper):
-            self._impropers.remove(connection)
+        if connection not in target:
+            raise ValueError(
+                f"Connection {connection} is not currently part of this topology."
+            )
+        target.remove(connection)
 
     def set_scaling_factors(self, lj, electrostatics, *, molecule_id=None):
         """Set both lj and electrostatics scaling factors."""
@@ -858,6 +1124,10 @@ class Topology:
         update_types : (bool), default=True
             If true, add this site's atom type to the topology's set of AtomTypes
         """
+        if self._soa is not None:
+            store = self._materialize_from_soa()
+            if isinstance(site, SiteProxy) and site._store is store:
+                site = self._sites[site._idx]
         self._sites.add(site)
         self.is_updated = False
         if update_types:
@@ -889,6 +1159,19 @@ class Topology:
             The Connection object or equivalent Connection object that
             is in the topology
         """
+        if self._soa is not None:
+            store = self._materialize_from_soa()
+            if any(
+                isinstance(m, SiteProxy) and m._store is store
+                for m in connection.connection_members
+            ):
+                resolved = tuple(
+                    self._sites[m._idx]
+                    if (isinstance(m, SiteProxy) and m._store is store)
+                    else m
+                    for m in connection.connection_members
+                )
+                connection.connection_members = resolved
         # Check if an equivalent connection is in the topology
         equivalent_members = connection.equivalent_members()
         if equivalent_members in self._unique_connections:
@@ -915,9 +1198,33 @@ class Topology:
 
         return connection
 
-    def identify_connections(self):
+    def identify_connections(self, index_only=False):
         """Identify all connections in the topology."""
-        _identify_connections(self)
+        if self._soa is not None:
+            result = self._soa.identify_connections(index_only=index_only)
+            return result if index_only else self
+        return _identify_connections(self, index_only=index_only)
+
+    def generate_pairs_lists(
+        self,
+        molecule=None,
+        sort_key=None,
+        refer_from_scaling_factor=False,
+        return_indices=False,
+    ):
+        """Generate 1-2, 1-3, and 1-4 pair lists for the topology."""
+        if self._soa is not None and molecule is None and sort_key is None:
+            return self._soa.generate_pairs_lists(
+                scaling_factors=self._scaling_factors,
+                refer_from_scaling_factor=refer_from_scaling_factor,
+                return_indices=return_indices,
+            )
+        return _generate_pairs_lists(
+            self,
+            molecule=molecule,
+            sort_key=sort_key,
+            refer_from_scaling_factor=refer_from_scaling_factor,
+        )
 
     def update_atom_types(self):
         """Keep an up-to-date length of all the connection types."""
@@ -934,6 +1241,16 @@ class Topology:
         self.is_typed(updated=True)
 
     def _bookkeep_potentials(self):
+        if self._soa is not None:
+            self._potentials_count = {
+                "atom_types": len(self._soa.atom_type_table),
+                "bond_types": len(self._soa.bond_type_table),
+                "angle_types": len(self._soa.angle_type_table),
+                "dihedral_types": len(self._soa.dihedral_type_table),
+                "improper_types": len(self._soa.improper_type_table),
+                "pairpotential_types": len(self._pairpotential_types),
+            }
+            return
         self._potentials_count = {
             "atom_types": len(self.atom_types()),
             "bond_types": len(self.bond_types()),
@@ -1032,17 +1349,26 @@ class Topology:
         if not updated:
             self.update_topology()
 
-        typed_status = {
-            "sites": lambda top: all(site.atom_type for site in top._sites),
-            "bonds": lambda top: all(bond.bond_type for bond in top._bonds),
-            "angles": lambda top: all(angle.angle_type for angle in top._angles),
-            "dihedrals": lambda top: all(
-                dihedral.dihedral_type for dihedral in top._dihedrals
-            ),
-            "impropers": lambda top: all(
-                improper.improper_type for improper in top._impropers
-            ),
-        }
+        if self._soa is not None:
+            typed_status = {
+                "sites": lambda top: bool(np.all(top._soa.atom_type_ids >= 0)),
+                "bonds": lambda top: bool(np.all(top._soa.bond_type_ids >= 0)),
+                "angles": lambda top: bool(np.all(top._soa.angle_type_ids >= 0)),
+                "dihedrals": lambda top: bool(np.all(top._soa.dihedral_type_ids >= 0)),
+                "impropers": lambda top: bool(np.all(top._soa.improper_type_ids >= 0)),
+            }
+        else:
+            typed_status = {
+                "sites": lambda top: all(site.atom_type for site in top._sites),
+                "bonds": lambda top: all(bond.bond_type for bond in top._bonds),
+                "angles": lambda top: all(angle.angle_type for angle in top._angles),
+                "dihedrals": lambda top: all(
+                    dihedral.dihedral_type for dihedral in top._dihedrals
+                ),
+                "impropers": lambda top: all(
+                    improper.improper_type for improper in top._impropers
+                ),
+            }
 
         if group == "topology":
             result = []
@@ -1103,7 +1429,7 @@ class Topology:
     def _get_untyped_sites(self):
         "Return a list of untyped sites"
         untyped = {"sites": []}
-        for site in self._sites:
+        for site in self.sites:
             if not site.atom_type:
                 untyped["sites"].append(site)
         return untyped
@@ -1111,7 +1437,7 @@ class Topology:
     def _get_untyped_bonds(self):
         "Return a list of untyped bonds"
         untyped = {"bonds": []}
-        for bond in self._bonds:
+        for bond in self.bonds:
             if not bond.bond_type:
                 untyped["bonds"].append(bond)
         return untyped
@@ -1119,7 +1445,7 @@ class Topology:
     def _get_untyped_angles(self):
         "Return a list of untyped angles"
         untyped = {"angles": []}
-        for angle in self._angles:
+        for angle in self.angles:
             if not angle.angle_type:
                 untyped["angles"].append(angle)
         return untyped
@@ -1127,7 +1453,7 @@ class Topology:
     def _get_untyped_dihedrals(self):
         "Return a list of untyped dihedrals"
         untyped = {"dihedrals": []}
-        for dihedral in self._dihedrals:
+        for dihedral in self.dihedrals:
             if not dihedral.dihedral_type:
                 untyped["dihedrals"].append(dihedral)
         return untyped
@@ -1135,7 +1461,7 @@ class Topology:
     def _get_untyped_impropers(self):
         "Return a list of untyped impropers"
         untyped = {"impropers": []}
-        for improper in self._impropers:
+        for improper in self.impropers:
             if not improper.improper_type:
                 untyped["impropers"].append(improper)
         return untyped
@@ -1227,6 +1553,15 @@ class Topology:
         int
             The index of the member in the topology's collection objects
         """
+        if isinstance(member, SiteProxy):
+            if self._soa is not None and member._store is self._soa:
+                return member._idx
+            raise ValueError(f"Site {member!r} is not part of this topology.")
+        if isinstance(member, ConnectionProxy):
+            if self._soa is not None and member._store is self._soa:
+                return member._idx
+            raise ValueError(f"Connection {member!r} is not part of this topology.")
+
         refs = {
             Atom: self._sites,
             Bond: self._bonds,
@@ -1491,7 +1826,7 @@ class Topology:
             Matching sites and virtual sites.
         """
         yield from self._iter_sites_from(
-            itertools.chain(self._sites, self._virtual_sites), key, value
+            itertools.chain(self.sites, self._virtual_sites), key, value
         )
 
     def iter_sites(self, key, value):
@@ -1518,7 +1853,7 @@ class Topology:
         gmso.abc.abstract_site.Site
             Matching sites.
         """
-        yield from self._iter_sites_from(self._sites, key, value)
+        yield from self._iter_sites_from(self.sites, key, value)
 
     def iter_sites_by_residue(self, residue_tag):
         """Iterate through this topology's sites matching a residue name, tuple, or Residue.
@@ -1536,7 +1871,7 @@ class Topology:
             The method to iterate over Topology's sites
         """
         if isinstance(residue_tag, str):
-            for site in self._sites:
+            for site in self.sites:
                 if site.residue and site.residue.name == residue_tag:
                     yield site
         else:
@@ -1558,7 +1893,7 @@ class Topology:
             The method to iterate over Topology's sites
         """
         if isinstance(molecule_tag, str):
-            for site in self._sites:
+            for site in self.sites:
                 if site.molecule and site.molecule.name == molecule_tag:
                     yield site
         else:
@@ -1583,7 +1918,7 @@ class Topology:
             Connection where site is in Connection.connection_members
 
         """
-        if site not in self._sites:
+        if site not in self.sites:
             raise ValueError(f"Site {site} is not currently part of this topology.")
         if connections is None:
             connections = ["bonds", "angles", "dihedrals", "impropers"]

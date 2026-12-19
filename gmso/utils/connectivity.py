@@ -6,7 +6,6 @@ from itertools import combinations
 from typing import TYPE_CHECKING
 
 import networkx as nx
-from networkx.algorithms import shortest_path_length
 
 if TYPE_CHECKING:
     from gmso import Topology
@@ -69,6 +68,10 @@ def identify_connections(top: "Topology", index_only: bool = False) -> None:
 
     Everything in between operates on plain Python ints.
     """
+    if getattr(top, "_soa", None) is not None:
+        result = top._soa.identify_connections(index_only=index_only)
+        return result if index_only else top
+
     # Build site -> index map once up front. top._sites is an IndexedSet
     site_index_map = {site: i for i, site in enumerate(top.sites)}
 
@@ -109,14 +112,19 @@ def identify_connections(top: "Topology", index_only: bool = False) -> None:
 
 def _add_connections(top, matches, conn_type):
     """Add connections to the topology."""
+    sites = top.sites
+    unique_connections = top._unique_connections
+    conn_cls = CONNS[conn_type]
+    connectivity = conn_cls.connectivity
     for sorted_conn in matches:
-        cmembers = [top.sites[idx] for idx in sorted_conn]
-        bonds = []
-        for i, j in CONNS[conn_type].connectivity:
-            bond = (cmembers[i], cmembers[j])
-            key = frozenset([bond, tuple(reversed(bond))])
-            bonds.append(top._unique_connections[key])
-        to_add_conn = CONNS[conn_type](connection_members=cmembers, bonds=tuple(bonds))
+        cmembers = tuple(sites[idx] for idx in sorted_conn)
+        bonds = tuple(
+            unique_connections[
+                frozenset(((cmembers[i], cmembers[j]), (cmembers[j], cmembers[i])))
+            ]
+            for i, j in connectivity
+        )
+        to_add_conn = conn_cls(connection_members=cmembers, bonds=bonds)
         top.add_connection(to_add_conn, update_types=False)
 
 
@@ -231,7 +239,11 @@ def _enumerate_impropers(adj):
 
 
 def generate_pairs_lists(
-    top, molecule=None, sort_key=None, refer_from_scaling_factor=False
+    top,
+    molecule=None,
+    sort_key=None,
+    refer_from_scaling_factor=False,
+    return_indices=False,
 ):
     """Generate all the pairs lists of the topology or molecular of topology.
 
@@ -258,7 +270,13 @@ def generate_pairs_lists(
     if the refer_from_scaling_factor is True, this method will only generate
     pairs when the corresponding scaling factor is not 0.
     """
-    from gmso.external import to_networkx
+    if getattr(top, "_soa", None) is not None and molecule is None and sort_key is None:
+        return top._soa.generate_pairs_lists(
+            scaling_factors=top._scaling_factors,
+            refer_from_scaling_factor=refer_from_scaling_factor,
+            return_indices=return_indices,
+        )
+
     from gmso.parameterization.molecule_utils import (
         molecule_angles,
         molecule_bonds,
@@ -268,9 +286,8 @@ def generate_pairs_lists(
     nb_scalings, coulombic_scalings = top.scaling_factors
 
     if sort_key is None:
-        sort_key = top.get_index
-
-    graph = to_networkx(top, parse_angles=False, parse_dihedrals=False)
+        site_index_map = {site: i for i, site in enumerate(top.sites)}
+        sort_key = site_index_map.__getitem__
 
     pairs_dict = {}
     if refer_from_scaling_factor:
@@ -278,8 +295,7 @@ def generate_pairs_lists(
             if nb_scalings[i] or coulombic_scalings[i]:
                 pairs_dict[f"pairs1{i + 2}"] = []
     else:
-        for i in range(3):
-            pairs_dict = {f"pairs1{i + 2}": [] for i in range(3)}
+        pairs_dict = {f"pairs1{i + 2}": [] for i in range(3)}
 
     if molecule is None:
         bonds, angles, dihedrals = top.bonds, top.angles, top.dihedrals
@@ -289,46 +305,75 @@ def generate_pairs_lists(
         dihedrals = molecule_dihedrals(top, molecule)
 
     if "pairs12" in pairs_dict:
+        pairs12 = pairs_dict["pairs12"]
         for bond in bonds:
-            pairs = sorted(bond.connection_members, key=sort_key)
-            pairs_dict["pairs12"].append(pairs)
+            u, v = bond.connection_members
+            if sort_key(u) <= sort_key(v):
+                pairs12.append([u, v])
+            else:
+                pairs12.append([v, u])
+
+    if "pairs13" in pairs_dict or "pairs14" in pairs_dict:
+        adj: dict[Site, set[Site]] = {}
+        for bond in top.bonds:
+            u, v = bond.connection_members
+            adj_u = adj.get(u)
+            if adj_u is None:
+                adj[u] = {v}
+            else:
+                adj_u.add(v)
+            adj_v = adj.get(v)
+            if adj_v is None:
+                adj[v] = {u}
+            else:
+                adj_v.add(u)
 
     if "pairs13" in pairs_dict:
-        found = set()  # set lookup speeds up checking membership
+        pairs13 = pairs_dict["pairs13"]
+        found = set()
         for angle in angles:
-            pairs = sorted(
-                (angle.connection_members[0], angle.connection_members[-1]),
-                key=sort_key,
-            )
-            if (
-                tuple(pairs) not in found
-                and shortest_path_length(graph, pairs[0], pairs[1]) == 2
-            ):
-                found.add(tuple(pairs))
-                pairs_dict["pairs13"].append(pairs)
+            u = angle.connection_members[0]
+            v = angle.connection_members[-1]
+            if u == v:
+                continue
+            adj_u = adj.get(u)
+            if adj_u is None or v in adj_u:
+                continue
+            if sort_key(u) <= sort_key(v):
+                pair = (u, v)
+            else:
+                pair = (v, u)
+            if pair not in found:
+                found.add(pair)
+                pairs13.append([pair[0], pair[1]])
 
     if "pairs14" in pairs_dict:
-        found = set()  # set lookup speeds up checking membership
+        pairs14 = pairs_dict["pairs14"]
+        found = set()
         for dihedral in dihedrals:
-            pairs = sorted(
-                (
-                    dihedral.connection_members[0],
-                    dihedral.connection_members[-1],
-                ),
-                key=sort_key,
-            )
+            u = dihedral.connection_members[0]
+            v = dihedral.connection_members[-1]
+            if u == v:
+                continue
+            adj_u = adj.get(u)
+            adj_v = adj.get(v)
             if (
-                tuple(pairs) not in found
-                and shortest_path_length(graph, pairs[0], pairs[1]) == 3
+                adj_u is None
+                or adj_v is None
+                or v in adj_u
+                or not adj_u.isdisjoint(adj_v)
             ):
-                found.add(tuple(pairs))
-                pairs_dict["pairs14"].append(pairs)
+                continue
+            if sort_key(u) <= sort_key(v):
+                pair = (u, v)
+            else:
+                pair = (v, u)
+            if pair not in found:
+                found.add(pair)
+                pairs14.append([pair[0], pair[1]])
 
     for key in pairs_dict:
-        pairs_dict[key] = sorted(
-            pairs_dict[key],
-            key=lambda pairs: (sort_key(pairs[0]), sort_key(pairs[1])),
-        )
+        pairs_dict[key].sort(key=lambda pairs: (sort_key(pairs[0]), sort_key(pairs[1])))
 
     return pairs_dict
 

@@ -1,4 +1,5 @@
 import mbuild as mb
+import pytest
 
 from gmso.core.atom import Atom
 from gmso.core.bond import Bond
@@ -205,3 +206,61 @@ class TestConnectivity(BaseTest):
 
         assert len(cyclopentane_top.dihedrals) == 45
         assert len(cyclopentane_top_pairs["pairs14"]) == 40
+
+    @pytest.mark.parametrize(
+        "smiles",
+        [
+            "C1CC1",
+            "CC1CC1",
+            "C1CCC1",
+            "C1CCCC1",
+            "C1CCCCC1",
+        ],
+    )
+    def test_generate_pairs_lists_ring_parity(self, smiles):
+        from networkx.algorithms import shortest_path_length
+
+        from gmso.external import to_networkx
+
+        comp = mb.load(smiles, smiles=True)
+        top = from_mbuild(comp)
+        top.identify_connections()
+
+        actual = generate_pairs_lists(top, refer_from_scaling_factor=False)
+
+        graph = to_networkx(top, parse_angles=False, parse_dihedrals=False)
+        expected = {"pairs12": [], "pairs13": [], "pairs14": []}
+        for bond in top.bonds:
+            expected["pairs12"].append(
+                sorted(bond.connection_members, key=top.get_index)
+            )
+        found13 = set()
+        for angle in top.angles:
+            pair = sorted(
+                (angle.connection_members[0], angle.connection_members[-1]),
+                key=top.get_index,
+            )
+            if (
+                tuple(pair) not in found13
+                and shortest_path_length(graph, pair[0], pair[1]) == 2
+            ):
+                found13.add(tuple(pair))
+                expected["pairs13"].append(pair)
+        found14 = set()
+        for dihedral in top.dihedrals:
+            pair = sorted(
+                (dihedral.connection_members[0], dihedral.connection_members[-1]),
+                key=top.get_index,
+            )
+            if (
+                tuple(pair) not in found14
+                and shortest_path_length(graph, pair[0], pair[1]) == 3
+            ):
+                found14.add(tuple(pair))
+                expected["pairs14"].append(pair)
+        for key in expected:
+            expected[key].sort(
+                key=lambda pair: (top.get_index(pair[0]), top.get_index(pair[1]))
+            )
+
+        assert actual == expected

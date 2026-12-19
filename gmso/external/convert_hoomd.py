@@ -188,6 +188,18 @@ def to_gsd_snapshot(
         raise EngineIncompatibilityError(
             "GMSO is only compatible with HOOMD-blue >= 4.0"
         )
+    if (
+        getattr(top, "_soa", None) is not None
+        and not auto_scale
+        and not any(m.isrigid for m in top._soa.molecule_table)
+    ):
+        return top._soa.to_gsd_snapshot(
+            box=top.box,
+            scaling_factors=top._scaling_factors,
+            base_units=base_units,
+            shift_coords=shift_coords,
+            parse_special_pairs=parse_special_pairs,
+        )
     base_units = _validate_base_units(base_units, top, auto_scale)
     gsd_snapshot = gsd.hoomd.Frame()
 
@@ -536,7 +548,7 @@ def _parse_particle_information(
     charges = []
     rigid_ids = []
     n_prior_molecules = 0
-    has_rigid = any(site.molecule.isrigid for site in top.sites)
+    has_rigid = any(site.molecule and site.molecule.isrigid for site in top.sites)
 
     if has_rigid:
         logger.warning(
@@ -759,6 +771,7 @@ def _parse_pairs_information(snapshot, top, site_indexMap, n_rigid=0):
 
     """
     pair_types = []
+    pair_type_to_id = {}
     pair_typeids = []
     pairs = []
 
@@ -774,9 +787,12 @@ def _parse_pairs_information(snapshot, top, site_indexMap, n_rigid=0):
         else:
             pair.sort(key=lambda site: site.name)
             pair_type = f"{pair[0].name}-{pair[1].name}"
-        if pair_type not in pair_types:
+        type_id = pair_type_to_id.get(pair_type)
+        if type_id is None:
+            type_id = len(pair_types)
+            pair_type_to_id[pair_type] = type_id
             pair_types.append(pair_type)
-        pair_typeids.append(pair_types.index(pair_type))
+        pair_typeids.append(type_id)
         pairs.append(
             (site_indexMap[pair[0]] + n_rigid, site_indexMap[pair[1]] + n_rigid)
         )
@@ -1494,9 +1510,11 @@ def _parse_lj(
     # hoomd requires parameters for every pair type in the snapshot, so the
     # remaining pair types contribute no force
     set_pairs = set(special_lj.params.keys())
-    scaled_pairs = generate_pairs_lists(top, refer_from_scaling_factor=True)
-    for pairs in scaled_pairs.values():
-        for pair in pairs:
+    nb_scalings, coulombic_scalings = top.scaling_factors
+    for i, pair_type in enumerate(("pairs12", "pairs13", "pairs14")):
+        if not (nb_scalings[i] or coulombic_scalings[i]):
+            continue
+        for pair in pairs_dict[pair_type]:
             pair_name = "-".join(sorted([x.atom_type.name for x in pair]))
             if pair_name not in set_pairs:
                 special_lj.params[pair_name] = {"sigma": 0.0, "epsilon": 0.0}
@@ -2334,23 +2352,39 @@ def _organize_generate_topology_molecule_info(top):
         """Treat molecule number -1 (unknown) as 0 (single instance)."""
         return max(molecule.number, 0)
 
-    for molecule in top.unique_site_labels("molecule", name_only=False):
-        if molecule.name not in moleculeDict:
-            if last_molecule is not None:
-                uniqueMoleculeODict[molecule.name] = (
-                    uniqueMoleculeODict[last_molecule.name]
-                    + 1
-                    + _safe_number(last_molecule)
-                )
-            else:
-                uniqueMoleculeODict[molecule.name] = 0
-            moleculeDict[molecule.name] = []
-        moleculeDict[molecule.name].append([])
-        for site in top.iter_sites_and_virtual_sites(key="molecule", value=molecule):
-            moleculeDict[molecule.name][-1].append(site)
-        last_molecule = molecule
+    # Group sites in one pass while preserving first-seen molecule order from top.sites.
+    from gmso.abc.abstract_site import Molecule
 
-    has_rigid = any(site.molecule.isrigid for site in top.sites)
+    default_molecule = Molecule(name="", number=0)
+    sites_by_molecule = {}
+    has_rigid = False
+    for site in top.sites:
+        molecule = site.molecule if site.molecule is not None else default_molecule
+        if molecule.isrigid:
+            has_rigid = True
+        mol_sites = sites_by_molecule.get(molecule)
+        if mol_sites is None:
+            if molecule.name not in moleculeDict:
+                if last_molecule is not None:
+                    uniqueMoleculeODict[molecule.name] = (
+                        uniqueMoleculeODict[last_molecule.name]
+                        + 1
+                        + _safe_number(last_molecule)
+                    )
+                else:
+                    uniqueMoleculeODict[molecule.name] = 0
+                moleculeDict[molecule.name] = []
+            mol_sites = []
+            moleculeDict[molecule.name].append(mol_sites)
+            sites_by_molecule[molecule] = mol_sites
+            last_molecule = molecule
+        mol_sites.append(site)
+
+    for site in top.virtual_sites:
+        mol_sites = sites_by_molecule.get(site.molecule)
+        if mol_sites is not None:
+            mol_sites.append(site)
+
     if has_rigid:
         running_index = 0
         for molecule_name in uniqueMoleculeODict:

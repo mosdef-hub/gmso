@@ -4,9 +4,8 @@ import mbuild as mb
 import numpy as np
 import unyt as u
 from boltons.setutils import IndexedSet
-from unyt import Unit
 
-from gmso.abc.abstract_site import Residue
+from gmso.abc.abstract_site import Molecule, Residue
 from gmso.core.atom import Atom
 from gmso.core.bond import Bond
 from gmso.core.box import Box
@@ -287,27 +286,33 @@ def _parse_site(site_map, particle, search_method, infer_element=False):
         ele = search_method(particle.name) if infer_element else None
 
     charge = particle.charge * u.elementary_charge if particle.charge else None
-    mass = particle.mass * Unit("amu") if particle.mass else None
+    mass = particle.mass * u.amu if particle.mass else None
+    site_entry = site_map[particle]
 
-    site = Atom(
-        name=particle.name,
-        position=pos,
-        element=ele,
-        charge=charge,
+    site = Atom.model_construct(
+        name_=particle.name if particle.name else "Atom",
+        label_="",
+        group_=site_entry["group"],
+        molecule_=site_entry["molecule"],
+        residue_=site_entry["residue"],
+        position_=pos,
+        charge_=charge,
         # Compounds from older versions of mBuild have no formal_charge
-        formal_charge=getattr(particle, "formal_charge", None),
-        mass=mass,
-        molecule=site_map[particle]["molecule"],
-        residue=site_map[particle]["residue"],
-        group=site_map[particle]["group"],
+        formal_charge_=getattr(particle, "formal_charge", None),
+        mass_=mass,
+        element_=ele,
+        atom_type_=None,
+        restraint_=None,
     )
-    site_map[particle]["site"] = site
+    site_entry["site"] = site
     return site
 
 
 def _parse_molecule_residue(site_map, compound):
     """Parse information necessary for residue and molecule labels when converting from mbuild."""
-    connected_subgraph = compound.bond_graph.connected_components()
+    bond_graph = compound.bond_graph
+    bond_adj = bond_graph.adj
+    connected_subgraph = bond_graph.connected_components()
     molecule_tracker = {}
     residue_tracker = {}
     for total_molecule_coun, molecule in enumerate(connected_subgraph):
@@ -323,8 +328,9 @@ def _parse_molecule_residue(site_map, compound):
                 # Hence, this called will return the lowest-level Compound]
                 # that is a molecule
                 ancestors = ancestors.intersection(IndexedSet(particle.ancestors()))
+                if len(ancestors) == 1:
+                    break
 
-        """Parse molecule information"""
         molecule_tag = ancestors[0]
         # The duplication is determined solely by name
         if molecule_tag.name in molecule_tracker:
@@ -332,39 +338,43 @@ def _parse_molecule_residue(site_map, compound):
         else:
             molecule_tracker[molecule_tag.name] = 0
         molecule_number = molecule_tracker[molecule_tag.name]
-        """End of molecule parsing"""
+        molecule_obj = Molecule(name=molecule_tag.name, number=molecule_number)
 
         for particle in molecule:
-            """Parse residue information"""
             stored_residue = _find_residue(particle)
             if stored_residue is not None:
                 residue_tag = stored_residue
-                residue_number = stored_residue.residue_number
+                explicit_number = stored_residue.residue_number
             else:
+                # A particle with no bonds in the bond graph is its own residue.
                 residue_tag = (
-                    particle if not particle.n_direct_bonds else particle.parent
+                    particle.parent
+                    if (particle.parent is not None and bond_adj[particle])
+                    else particle
                 )
-                if residue_tag.name in residue_tracker:
-                    if residue_tag not in residue_tracker[residue_tag.name]:
-                        residue_tracker[residue_tag.name][residue_tag] = len(
-                            residue_tracker[residue_tag.name]
-                        )
-                else:
-                    residue_tracker[residue_tag.name] = {residue_tag: 0}
-                residue_number = residue_tracker[residue_tag.name][residue_tag]
+                explicit_number = None
 
-            chain_id = _find_chain_id(particle)
-            insertion_code = getattr(residue_tag, "insertion_code", None)
-            site_map[particle]["residue"] = Residue(
-                name=residue_tag.name,
-                number=residue_number,
-                chain_id=chain_id,
-                insertion_code=insertion_code,
-            )
-            site_map[particle]["molecule"] = (
-                molecule_tag.name,
-                molecule_number,
-            )
+            res_by_name = residue_tracker.get(residue_tag.name)
+            if res_by_name is None:
+                res_by_name = {}
+                residue_tracker[residue_tag.name] = res_by_name
+
+            res_obj = res_by_name.get(residue_tag)
+            if res_obj is None:
+                residue_number = (
+                    explicit_number if explicit_number is not None else len(res_by_name)
+                )
+                res_obj = Residue(
+                    name=residue_tag.name,
+                    number=residue_number,
+                    chain_id=_find_chain_id(particle),
+                    insertion_code=getattr(residue_tag, "insertion_code", None),
+                )
+                res_by_name[residue_tag] = res_obj
+
+            site_entry = site_map[particle]
+            site_entry["residue"] = res_obj
+            site_entry["molecule"] = molecule_obj
 
 
 def _find_residue(particle):

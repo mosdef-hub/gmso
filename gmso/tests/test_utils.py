@@ -112,3 +112,26 @@ def test_copy_connections():
         copied_top.add_connection(Angle(connection_members=[atom1, atom2, atom3]))
         is angle
     )
+
+
+def test_natural_sort_caching():
+    from gmso.utils.sorting import _natural_sort_key, natural_sort
+
+    _natural_sort_key.cache_clear()
+    first = natural_sort("atom10")
+    assert isinstance(first, list)
+    assert first == ["atom", 10, ""]
+
+    # Mutating the returned list must not alter cached keys.
+    first.append("mutated")
+    second = natural_sort("atom10")
+    assert second == ["atom", 10, ""]
+    assert _natural_sort_key.cache_info().hits >= 1
+
+    # Verify Dihedral tie-breaking when middle atom names are equal.
+    a1 = Atom(name="C10")
+    a2 = Atom(name="C2")
+    a3 = Atom(name="C2")
+    a4 = Atom(name="C3")
+    dih = Dihedral(connection_members=[a1, a2, a3, a4])
+    assert sort_connection_members(dih, sort_by="name") == [a4, a3, a2, a1]
