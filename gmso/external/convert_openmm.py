@@ -39,21 +39,61 @@ def to_openmm(topology: "gmso.Topology", openmm_object: str = "topology"):
     value = [i.value for i in topology.positions]
     openmm_pos = openmm_unit.Quantity(value=value, unit=openmm_unit.nanometer)
 
-    # Adding a default chain and residue temporarily
-    chain = openmm_top.addChain()
-    residue = openmm_top.addResidue(name="RES", chain=chain)
+    chains = {}
+    residues = {}
+    atom_map = {}
 
     for site in topology.sites:
-        openmm_top.addAtom(name=site.name, element=site.element.name, residue=residue)
+        chain_id = site.residue.chain_id if site.residue else None
+        if chain_id not in chains:
+            chains[chain_id] = (
+                openmm_top.addChain(id=chain_id)
+                if chain_id is not None
+                else openmm_top.addChain()
+            )
+        chain = chains[chain_id]
+
+        res_key = site.residue
+        if res_key not in residues:
+            if res_key is not None:
+                residues[res_key] = openmm_top.addResidue(
+                    name=res_key.name,
+                    chain=chain,
+                    id=str(res_key.number),
+                    insertionCode=res_key.insertion_code or "",
+                )
+            else:
+                residues[res_key] = openmm_top.addResidue(name="RES", chain=chain)
+        residue = residues[res_key]
+
+        element = (
+            app.Element.getByAtomicNumber(site.element.atomic_number)
+            if site.element is not None and site.element.atomic_number
+            else None
+        )
+        atom_map[site] = openmm_top.addAtom(
+            name=site.name, element=element, residue=residue
+        )
+
+    bond_order_map = {
+        1.0: (app.Single, 1),
+        2.0: (app.Double, 2),
+        3.0: (app.Triple, 3),
+        1.5: (app.Aromatic, None),
+    }
+    for bond in topology.bonds:
+        site1, site2 = bond.connection_members
+        bond_type, order = bond_order_map.get(bond.bond_order, (None, None))
+        openmm_top.addBond(
+            atom_map[site1], atom_map[site2], type=bond_type, order=order
+        )
 
     # Set box
-    box = topology.box
-    box.lengths.convert_to_units(u.nanometer)
-    lengths = box.lengths.value
-    openmm_top.setUnitCellDimensions(lengths)
-
-    # TODO: Figure out how to add residues
-    # TODO: Convert connections to OpenMM Bonds
+    if topology.box is not None:
+        box = topology.box
+        box.lengths.convert_to_units(u.nanometer)
+        lengths = box.lengths.value
+        openmm_top.setUnitCellDimensions(lengths)
 
     if openmm_object == "topology":
         return openmm_top

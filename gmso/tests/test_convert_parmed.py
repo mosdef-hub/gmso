@@ -258,7 +258,7 @@ class TestConvertParmEd(BaseTest):
 
         for site in top_from_struc.sites:
             assert site.residue.name == "HEX"
-            assert site.residue.number in list(range(6))
+            assert site.residue.number in list(range(1, 7))
 
         struc_from_top = to_parmed(top_from_struc)
         assert len(struc_from_top.residues) == len(struc.residues)
@@ -267,6 +267,41 @@ class TestConvertParmEd(BaseTest):
             assert residue_og.name == residue_cp.name
             assert residue_og.number == residue_cp.number
             assert len(residue_og.atoms) == len(residue_cp.atoms)
+
+    def test_round_trip_residue_chain_and_insertion_code(self):
+        struc = pmd.Structure()
+        specs = [
+            ("ALA", 5, "A", ""),
+            ("GLY", 5, "A", "A"),
+            ("ALA", 5, "B", ""),
+        ]
+        for idx, (resname, resnum, chain, inscode) in enumerate(specs):
+            atom = pmd.Atom(name="CA", atomic_number=6, mass=12.01, charge=0.0)
+            atom.xx, atom.xy, atom.xz = float(idx), 0.0, 0.0
+            struc.add_atom(
+                atom, resname=resname, resnum=resnum, chain=chain, inscode=inscode
+            )
+        struc.residues.claim()
+
+        top = from_parmed(struc)
+        assert [
+            (
+                s.residue.name,
+                s.residue.number,
+                s.residue.chain_id,
+                s.residue.insertion_code,
+            )
+            for s in top.sites
+        ] == [
+            ("ALA", 5, "A", None),
+            ("GLY", 5, "A", "A"),
+            ("ALA", 5, "B", None),
+        ]
+
+        rebuilt = to_parmed(top)
+        assert [
+            (r.name, r.number, r.chain, r.insertion_code) for r in rebuilt.residues
+        ] == specs
 
     def test_default_residue_info(selfself, parmed_hexane_box):
         struc = parmed_hexane_box

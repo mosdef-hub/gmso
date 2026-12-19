@@ -51,3 +51,51 @@ class TestOpenMM(BaseTest):
         typed_ar_system.box = Box(lengths=[1, 1, 1])
         omm_top = to_openmm(typed_ar_system, openmm_object="modeller")
         assert isinstance(omm_top.positions.unit, type(openmm_unit.nanometer))
+
+    def test_chains_residues_and_bonds(self):
+        from gmso.core.atom import Atom
+        from gmso.core.bond import Bond
+        from gmso.core.element import element_by_symbol
+        from gmso.core.topology import Topology
+
+        top = Topology()
+        a1 = Atom(
+            name="N",
+            position=[0.0, 0.0, 0.0] * u.nm,
+            element=element_by_symbol("N"),
+            residue=("ALA", 5, "A"),
+        )
+        a2 = Atom(
+            name="CA",
+            position=[0.15, 0.0, 0.0] * u.nm,
+            element=element_by_symbol("C"),
+            residue=("ALA", 5, "A"),
+        )
+        a3 = Atom(
+            name="CA",
+            position=[0.5, 0.0, 0.0] * u.nm,
+            element=element_by_symbol("C"),
+            residue=("GLY", 5, "A", "A"),
+        )
+        b1 = Atom(
+            name="CA",
+            position=[1.0, 0.0, 0.0] * u.nm,
+            element=element_by_symbol("C"),
+            residue=("ALA", 5, "B"),
+        )
+        for site in (a1, a2, a3, b1):
+            top.add_site(site)
+        top.add_connection(Bond(connection_members=(a1, a2), bond_order=1.0))
+
+        omm_top = to_openmm(top)
+        assert [c.id for c in omm_top.chains()] == ["A", "B"]
+        assert [
+            (r.name, r.id, r.chain.id, r.insertionCode) for r in omm_top.residues()
+        ] == [
+            ("ALA", "5", "A", ""),
+            ("GLY", "5", "A", "A"),
+            ("ALA", "5", "B", ""),
+        ]
+        bonds = list(omm_top.bonds())
+        assert len(bonds) == 1
+        assert bonds[0].order == 1
