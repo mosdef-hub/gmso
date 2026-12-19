@@ -41,6 +41,7 @@ def read_gro(filename: str | Path) -> Topology:
       connections.
     * Velocities are detected but not parsed.
     * Only single-frame GRO files are supported.
+    * The box can contain three lengths or nine vector components.
     * Residue/resid information is mapped to ``site.molecule`` and
       ``site.residue`` but the original resid integers are rebased to
       0-indexed integers.
@@ -84,7 +85,17 @@ def read_gro(filename: str | Path) -> Topology:
 
         # Box information
         line = gro_file.readline().split()
-        top.box = Box(u.nm * np.array([float(val) for val in line[:3]]))
+        if len(line) == 9:
+            ax, by, cz, ay, az, bx, bz, cx, cy = map(float, line)
+            vectors = np.array([[ax, ay, az], [bx, by, bz], [cx, cy, cz]])
+            lengths = np.linalg.norm(vectors, axis=1)
+            # A 2D box has a zero c vector and right angles to the plane.
+            a, b, c = vectors / np.where(lengths == 0, 1, lengths)[:, None]
+            cosines = [np.dot(b, c), np.dot(a, c), np.dot(a, b)]
+            angles = np.arccos(np.clip(cosines, -1, 1))
+            top.box = Box(lengths * u.nm, angles * u.rad)
+        else:
+            top.box = Box(u.nm * np.array([float(val) for val in line[:3]]))
 
         # Verify we have read the last line by ensuring the next line in blank
         line = gro_file.readline()
