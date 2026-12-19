@@ -55,10 +55,16 @@ class TestGro(BaseTest):
         read_top = Topology.load("out.gro")
         assert np.all([x.position >= 0 for x in read_top.sites])
 
-    def test_write_gro_non_orthogonal(self):
+    @pytest.mark.parametrize("angles", [[90, 90, 120], [80, 100, 110]])
+    def test_write_gro_non_orthogonal(self, angles):
         top = from_parmed(pmd.load_file(get_fn("ethane.gro"), structure=True))
-        top.box.angles = u.degree * [90, 90, 120]
+        top.box.angles = u.degree * angles
         top.save("out.gro")
+
+        read_top = Topology.load("out.gro")
+        assert_allclose_units(
+            read_top.box.get_vectors(), top.box.get_vectors(), atol=1e-5 * u.nm
+        )
 
     @pytest.mark.skipif(not has_mbuild, reason="mBuild not installed.")
     def test_benzene_gro(self):
