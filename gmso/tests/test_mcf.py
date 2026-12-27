@@ -6,7 +6,10 @@ import numpy as np
 import pytest
 import unyt as u
 
+from gmso.core.atom import Atom
+from gmso.core.atom_type import AtomType
 from gmso.core.forcefield import ForceField
+from gmso.core.topology import Topology
 from gmso.exceptions import EngineIncompatibilityError
 from gmso.external import from_mbuild
 from gmso.formats.mcf import write_mcf
@@ -350,8 +353,85 @@ class TestMCF(BaseTest):
         assert np.allclose(float(mcf_data[-4][2]), 0.5)
         assert np.allclose(float(mcf_data[-4][3]), 1.0)
 
-    def test_top_with_mixture(self):
-        pass
+    @staticmethod
+    def _noble_gas_top(molecules):
+        """Return a typed topology of single atoms, one per (name, number)."""
+        top = Topology(name="noble_gases")
+        for name, number in molecules:
+            atom = Atom(
+                name=name,
+                position=[0, 0, 0] * u.nm,
+                charge=0 * u.elementary_charge,
+                molecule=(name, number),
+            )
+            atom.atom_type = AtomType(
+                name=name, mass=40 * u.amu, charge=0 * u.elementary_charge
+            )
+            top.add_site(atom)
+        return top
+
+    @staticmethod
+    def _species(filename):
+        """Return the atom types that are listed in an MCF file."""
+        mcf_data, mcf_idx = parse_mcf(filename)
+        start = mcf_idx["Atom_Info"] + 1
+        n_atoms = int(mcf_data[start][0])
+        return [line[1] for line in mcf_data[start + 1 : start + 1 + n_atoms]]
+
+    @pytest.mark.parametrize(
+        "molecules",
+        [
+            [("Ar", 0), ("Ar", 1), ("Kr", 0)],  # numbered for each species
+            [("Ar", 0), ("Ar", 1), ("Kr", 2)],  # numbered through, as from GRO
+        ],
+    )
+    def test_top_with_mixture(self, molecules, tmp_path):
+        top = self._noble_gas_top(molecules)
+
+        write_mcf(top, [tmp_path / "ar.mcf", str(tmp_path / "kr.mcf")])
+        top.save(tmp_path / "path.mcf")
+        write_mcf(top, str(tmp_path / "string.mcf"))
+
+        assert {path.name: self._species(path) for path in tmp_path.iterdir()} == {
+            "ar.mcf": ["Ar"],
+            "kr.mcf": ["Kr"],
+            "path_0.mcf": ["Ar"],
+            "path_1.mcf": ["Kr"],
+            "string_0.mcf": ["Ar"],
+            "string_1.mcf": ["Kr"],
+        }
+
+    def test_mixture_wrong_number_of_filenames(self, tmp_path):
+        top = self._noble_gas_top([("Ar", 0), ("Kr", 0)])
+        with pytest.raises(ValueError, match="Number of filenames"):
+            write_mcf(top, [tmp_path / "ar.mcf"])
+
+    def test_rigid_molecule(self, tmp_path):
+        top = self._noble_gas_top([("Ar", 0)])
+        top.set_rigid("Ar")
+        write_mcf(top, tmp_path / "ar.mcf")
+        assert self._species(tmp_path / "ar.mcf") == ["Ar"]
+
+    @staticmethod
+    def _scaling(filename):
+        """Return the 1-4 scaling of vdw and charges that is listed in an MCF file."""
+        mcf_data, mcf_idx = parse_mcf(filename)
+        start = mcf_idx["Intra_Scaling"] + 1
+        return float(mcf_data[start][2]), float(mcf_data[start + 1][2])
+
+    def test_scaling_factors(self, tmp_path):
+        top = self._noble_gas_top([("Ar", 0)])
+        top.set_scaling_factors([0, 0, 0], [0, 0, 0.8333])
+        write_mcf(top, tmp_path / "ar.mcf")
+        assert self._scaling(tmp_path / "ar.mcf") == (0.0, 0.8333)
+
+    def test_scaling_factors_of_mixture(self, tmp_path):
+        top = self._noble_gas_top([("Ar", 0), ("Kr", 0)])
+        top.set_scaling_factors([0, 0, 0], [0, 0, 0.8333])
+        top.set_scaling_factors([0, 0, 0.25], [0, 0, 0.75], molecule_id="Kr")
+        write_mcf(top, tmp_path / "mix.mcf")
+        assert self._scaling(tmp_path / "mix_0.mcf") == (0.0, 0.8333)
+        assert self._scaling(tmp_path / "mix_1.mcf") == (0.25, 0.75)
 
     @pytest.mark.skipif(not has_cassandra, reason="cassandra is not installed")
     def test_in_cassandra(self, typed_ethane):

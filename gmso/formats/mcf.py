@@ -29,22 +29,23 @@ potential_templates = PotentialTemplateLibrary()
 
 
 @saves_as(".mcf")
-def write_mcf(top: "Topology", filename: str | Path) -> None:
-    """Write a Cassandra Monte Carlo MCF file from a :class:`~gmso.Topology`.
+def write_mcf(top: "Topology", filename: str | Path | list[str | Path]) -> None:
+    """Write Cassandra Monte Carlo MCF files from a :class:`~gmso.Topology`.
 
-    The MCF file encodes the topology of a single molecular species for the
-    Cassandra Monte Carlo engine.  The supplied topology should contain a
-    single fully parameterised molecule.  One MCF file is required for each
-    unique species in the simulation.
+    An MCF file encodes the topology of a single molecular species for the
+    Cassandra Monte Carlo engine.  One file is written for each unique molecule
+    name in the fully parameterised topology, from the first molecule with
+    that name.
 
     Parameters
     ----------
     top : gmso.Topology
-        Fully parameterised single-molecule topology.
-    filename : str or pathlib.Path
+        Fully parameterised topology.
+    filename : str, pathlib.Path, or list of these
         Destination file path.  When the topology contains more than one
-        subtopology and a plain string is given, an integer suffix is
-        appended automatically for each subtopology.
+        species and a single path is given, an integer suffix is appended
+        for each species, e.g. ``mix_0.mcf`` and ``mix_1.mcf``.  A list must
+        hold one path per species, in the order the species appear in *top*.
 
     Returns
     -------
@@ -57,36 +58,42 @@ def write_mcf(top: "Topology", filename: str | Path) -> None:
     documentation at https://cassandra.nd.edu/index.php/documentation
     for a complete format description.
     """
-    subtops = []
-    for molecule in top.unique_site_labels(name_only=True):
-        subtops.append(top.create_subtop("molecule", (molecule, 0)))
+    # The first molecule of each species; its number does not have to be 0
+    species = {}
+    for molecule in top.unique_site_labels("molecule"):
+        species.setdefault(molecule.name, molecule)
+    subtops = [top.create_subtop("molecule", mol) for mol in species.values()]
 
-    if len(subtops) > 1 and len(filename) != len(subtops):
+    if isinstance(filename, (str, Path)):
+        path = Path(filename)
+        filenames = (
+            [path.with_name(f"{path.stem}_{idx}.mcf") for idx in range(len(subtops))]
+            if len(subtops) > 1
+            else [filename]
+        )
+    else:
+        filenames = list(filename)
+
+    if len(filenames) != len(subtops):
         raise ValueError(
             "write_mcf: Number of filenames must match number of unique species in the Topology object"
         )
 
-    for idx, subtop in enumerate(subtops):
+    for subtop, mcf_name in zip(subtops, filenames):
         _check_compatibility(subtop)
 
         # Identify atoms in rings and Cassandra 'fragments'
         in_ring, frag_list, frag_conn = _id_rings_fragments(subtop)
 
-        if len(subtops) > 1:
-            if isinstance(filename, str):
-                filename = filename[:-4] + f"_{idx}.mcf"
-            elif isinstance(filename, list):
-                filename = filename[idx]
-
         # Now we write the MCF file
-        with open(filename, "w") as mcf:
+        with open(mcf_name, "w") as mcf:
             header = (
                 "!***************************************"
                 "****************************************\n"
                 "!Molecular connectivity file\n"
                 "!***************************************"
                 "****************************************\n"
-                f"!File {filename} written by gmso {__version__} "
+                f"!File {mcf_name} written by gmso {__version__} "
                 f"at {datetime.datetime.now(datetime.timezone.utc).astimezone()!s}\n\n"
             )
 
@@ -97,7 +104,7 @@ def write_mcf(top: "Topology", filename: str | Path) -> None:
             _write_dihedral_information(mcf, subtop)
             _write_improper_information(mcf, subtop)
             _write_fragment_information(mcf, subtop, frag_list, frag_conn)
-            _write_intrascaling_information(mcf, subtop)
+            _write_intrascaling_information(mcf, top, subtop.name)
 
             # That's all, folks!
             mcf.write("\n\nEND\n")
@@ -607,21 +614,24 @@ def _write_fragment_information(mcf, top, frag_list, frag_conn):
         mcf.write(f"{i + 1:d}    {conn[0] + 1:d}    {conn[1] + 1:d}\n")
 
 
-def _write_intrascaling_information(mcf, top):
+def _write_intrascaling_information(mcf, top, molecule_name):
     """Write the intramolecular scaling in the molecule.
 
     Parameters
     ----------
     mcf : file object
         The file object of the Cassandra mcf being written
-    lj14 : float
-        The 1-4 scaling parameter for LJ interactions
-    coul14 : float
-        The 1-4 scaling parameter for Coulombic interactions
+    top : Topology
+        The full topology, which holds the scaling factors
+    molecule_name : str
+        Name of the species.  Its own scaling factors are used if it has any,
+        otherwise those of the topology.
 
     """
-    nbonded_sf = top.get_lj_scale()
-    electstatic_sf = top.get_electrostatics_scale()
+    if molecule_name not in top.molecule_scaling_factors:
+        molecule_name = None
+    nbonded_sf = top.get_lj_scale(molecule_id=molecule_name)
+    electstatic_sf = top.get_electrostatics_scale(molecule_id=molecule_name)
     header = (
         "\n!Intra Scaling\n"
         "!vdw_scaling    1-2 1-3 1-4 1-N\n"
