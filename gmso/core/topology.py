@@ -1584,7 +1584,7 @@ class Topology:
         ----------
         label_type: str
             Category of the label ("group" or "molecule")
-        label: str (group) or tuple (molecule)
+        label: str (group), or tuple or Molecule (molecule)
             The label of molecule or group that need to be cloned.
 
         Returns
@@ -1627,7 +1627,11 @@ class Topology:
             for improper in molecule_impropers(self, label, of_group)
         }
 
-        new_top = gmso.Topology(name=label if isinstance(label, str) else label[0])
+        if isinstance(label, Molecule):
+            name = label.name
+        else:
+            name = label if isinstance(label, str) else label[0]
+        new_top = gmso.Topology(name=name)
 
         for new_site in sites_dict.values():
             new_top.add_site(new_site[1])
